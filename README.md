@@ -1,19 +1,34 @@
 # Leið
 
-Leið is a native macOS productivity application. The current milestone (M0) establishes its AppKit application shell and terminal development workflow; filesystem navigation is not implemented yet.
+Leið is a native macOS filesystem browser. It opens in your home directory and shows the immediate contents of the current folder in a resizable, multi-select table. Directories can be browsed, files and application packages open with their default macOS applications, and hidden files can be shown for the current session.
 
-## Technology
+## Browser controls
 
-- Swift and AppKit
-- Swift Package Manager
-- macOS 14 or later
-- No third-party dependencies
+- Use **Back**, **Forward**, **Parent Directory**, and **Refresh** in the toolbar or Go menu.
+- Enter a path in the location field. Absolute paths, `~/` paths, and paths relative to the current directory are supported.
+- Double-click an item or select one item and press Return to open it. Opening multiple selected items is not supported.
+- Use the table’s normal macOS selection controls to select one or several items.
+- Choose **Show Hidden Items** from the Go menu or use its toolbar checkbox.
+- The table shows name, size, and last modification date. Folder sizes are not calculated.
 
-## Development prerequisites
+## Keyboard shortcuts
 
-Use macOS with the stable Apple Swift toolchain and Command Line Tools installed. The build and launch scripts use `swift` and the native `open` command.
+| Shortcut | Action |
+|----------|--------|
+| Up / Down | Move through the listing |
+| Return | Open the selected item |
+| Command-Down | Open the selected item |
+| Command-Up | Parent directory |
+| Command-Left / Command-Right | Back / Forward while the table has focus |
+| Command-L | Focus and select the path field |
+| Command-R | Refresh the current directory |
+| Command-Shift-H | Toggle hidden items |
+| Command-A | Select all table rows, or select path text while editing |
+| Escape | Cancel path editing |
 
-## Build, launch and test
+## Build, launch, and test
+
+Use macOS 14 or later with the Apple Swift toolchain and Command Line Tools installed.
 
 ```sh
 swift build
@@ -26,6 +41,6 @@ The application bundle is created at `build/Leið.app`. `./scripts/run.sh` expec
 
 ## Current limitations
 
-M0 provides one placeholder window and standard application actions. Filesystem browsing and all other product capabilities are not implemented.
+M1 is read-only. Leið does not provide file operations, recursive search, filtering, sorting controls, previews, Quick Look, tabs, or persistent preferences. Hidden-file visibility and navigation history last only for the current application session.
 
-See the [product vision](docs/vision.md) and [M0 specification](docs/milestones/M0.md).
+See the [product vision](docs/vision.md), [M0 specification](docs/milestones/M0.md), and [M1 specification](docs/milestones/M1.md).

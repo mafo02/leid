@@ -21,22 +21,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows {
-            showMainWindow()
-        }
+        if !hasVisibleWindows { showMainWindow() }
         return true
     }
 
-    func windowWillClose(_ notification: Notification) {
-        NSApp.terminate(nil)
-    }
+    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
 
     private func showMainWindow() {
         if let mainWindow {
             mainWindow.makeKeyAndOrderFront(nil)
             return
         }
-
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: MainWindowConfiguration.size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -47,29 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentMinSize = MainWindowConfiguration.minimumSize
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = makeContentView()
+        window.contentViewController = BrowserViewController()
         window.center()
         mainWindow = window
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func makeContentView() -> NSView {
-        let view = NSView()
-        let label = NSTextField(labelWithString: AppIdentity.displayName)
-        label.font = .systemFont(ofSize: 24, weight: .regular)
-        label.textColor = .secondaryLabelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor)
-        ])
-        return view
-    }
-
     private func installMenus() {
         let mainMenu = NSMenu()
-
         let appMenuItem = NSMenuItem(title: AppIdentity.displayName, action: nil, keyEquivalent: "")
         let appMenu = NSMenu(title: AppIdentity.displayName)
         let aboutItem = NSMenuItem(
@@ -88,13 +68,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
+        let goMenuItem = NSMenuItem(title: "Go", action: nil, keyEquivalent: "")
+        let goMenu = NSMenu(title: "Go")
+        goMenu.addItem(menuItem("Back", action: #selector(BrowserViewController.goBack), key: ""))
+        goMenu.addItem(menuItem("Forward", action: #selector(BrowserViewController.goForward), key: ""))
+        goMenu.addItem(menuItem("Parent Directory", action: #selector(BrowserViewController.goToParent), key: ""))
+        goMenu.addItem(.separator())
+        goMenu.addItem(menuItem("Enter Path…", action: #selector(BrowserViewController.focusPathEntry), key: "l"))
+        goMenu.addItem(menuItem("Refresh", action: #selector(BrowserViewController.refresh), key: "r"))
+        goMenu.addItem(menuItem("Show Hidden Items", action: #selector(BrowserViewController.toggleHiddenItems), key: "h", modifiers: [.command, .shift]))
+        goMenuItem.submenu = goMenu
+        mainMenu.addItem(goMenuItem)
+
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(menuItem("Minimize", action: #selector(NSWindow.miniaturize(_:)), key: "m"))
         windowMenu.addItem(menuItem("Close", action: #selector(NSWindow.performClose(_:)), key: "w"))
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
-
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
     }
