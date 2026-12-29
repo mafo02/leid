@@ -72,6 +72,19 @@ struct DecodedPreviewImage: @unchecked Sendable {
     var aspectRatio: CGFloat { CGFloat(cgImage.width) / CGFloat(cgImage.height) }
 }
 
+enum PreviewPanelPlacement {
+    static func centeredFrame(ofSize size: NSSize, within visibleFrame: NSRect) -> NSRect {
+        let width = min(size.width, visibleFrame.width)
+        let height = min(size.height, visibleFrame.height)
+        return NSRect(
+            x: visibleFrame.minX + (visibleFrame.width - width) / 2,
+            y: visibleFrame.minY + (visibleFrame.height - height) / 2,
+            width: width,
+            height: height
+        )
+    }
+}
+
 enum PreviewPresentation: Equatable {
     case closed
     case loading(UUID)
@@ -239,7 +252,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let requestID = state.begin()
         panel.title = url.lastPathComponent
         contentController.showLoading()
-        if !panel.isVisible { placePanelNearOwner() }
+        if !panel.isVisible { centerPanelOnOwningScreen() }
         panel.makeKeyAndOrderFront(nil)
 
         loadingTask = Task { [weak self] in
@@ -280,18 +293,10 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         owner?.previewDidDismiss(self)
     }
 
-    private func placePanelNearOwner() {
+    private func centerPanelOnOwningScreen() {
         let targetScreen = owner?.view.window?.screen ?? NSScreen.main
         guard let visibleFrame = targetScreen?.visibleFrame else { panel.center(); return }
-        let currentSize = panel.frame.size
-        let constrainedSize = NSSize(width: min(currentSize.width, visibleFrame.width),
-                                     height: min(currentSize.height, visibleFrame.height))
-        panel.setFrame(NSRect(origin: panel.frame.origin, size: constrainedSize), display: false)
-        let ownerFrame = owner?.view.window?.frame ?? visibleFrame
-        let origin = NSPoint(x: ownerFrame.midX - panel.frame.width / 2,
-                             y: ownerFrame.midY - panel.frame.height / 2)
-        let x = min(max(origin.x, visibleFrame.minX), visibleFrame.maxX - panel.frame.width)
-        let y = min(max(origin.y, visibleFrame.minY), visibleFrame.maxY - panel.frame.height)
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        let frame = PreviewPanelPlacement.centeredFrame(ofSize: panel.frame.size, within: visibleFrame)
+        panel.setFrame(frame, display: false)
     }
 }

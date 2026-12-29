@@ -90,6 +90,25 @@ import UniformTypeIdentifiers
     #expect(state.presentation == .closed)
 }
 
+@Test func previewPanelPlacementCentersInsideOffsetVisibleFrame() {
+    let visibleFrame = NSRect(x: -2560, y: 120, width: 1920, height: 1000)
+    let frame = PreviewPanelPlacement.centeredFrame(ofSize: NSSize(width: 760, height: 560), within: visibleFrame)
+    #expect(frame.origin.x == -1980)
+    #expect(frame.origin.y == 340)
+    #expect(frame.midX == visibleFrame.midX)
+    #expect(frame.midY == visibleFrame.midY)
+    #expect(frame.minX >= visibleFrame.minX)
+    #expect(frame.maxX <= visibleFrame.maxX)
+    #expect(frame.minY >= visibleFrame.minY)
+    #expect(frame.maxY <= visibleFrame.maxY)
+}
+
+@Test func previewPanelPlacementShrinksToSmallUsableScreenArea() {
+    let visibleFrame = NSRect(x: 1920, y: 0, width: 640, height: 480)
+    let frame = PreviewPanelPlacement.centeredFrame(ofSize: NSSize(width: 760, height: 560), within: visibleFrame)
+    #expect(frame == visibleFrame)
+}
+
 @Test func previewLoadingCooperatesWithTaskCancellation() async throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
