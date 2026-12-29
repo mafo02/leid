@@ -109,6 +109,38 @@ import UniformTypeIdentifiers
     #expect(frame == visibleFrame)
 }
 
+@Test func previewPlacementChoosesScreenContainingMostOfBrowserWindow() {
+    let leftScreen = PreviewPanelPlacement.ScreenGeometry(
+        frame: NSRect(x: 0, y: 0, width: 1360, height: 1080),
+        visibleFrame: NSRect(x: 0, y: 40, width: 1360, height: 1040)
+    )
+    let rightScreen = PreviewPanelPlacement.ScreenGeometry(
+        frame: NSRect(x: 1360, y: 0, width: 1912, height: 1080),
+        visibleFrame: NSRect(x: 1360, y: 40, width: 1912, height: 1040)
+    )
+    let browserWindow = NSRect(x: 200, y: 120, width: 960, height: 700)
+
+    #expect(PreviewPanelPlacement.visibleFrame(for: browserWindow, screens: [leftScreen, rightScreen]) == leftScreen.visibleFrame)
+}
+
+@Test func previewPlacementUsesWindowScreenOnlyToBreakEqualOverlap() {
+    let leftScreen = PreviewPanelPlacement.ScreenGeometry(
+        frame: NSRect(x: 0, y: 0, width: 1360, height: 1080),
+        visibleFrame: NSRect(x: 0, y: 40, width: 1360, height: 1040)
+    )
+    let rightScreen = PreviewPanelPlacement.ScreenGeometry(
+        frame: NSRect(x: 1360, y: 0, width: 1912, height: 1080),
+        visibleFrame: NSRect(x: 1360, y: 40, width: 1912, height: 1040)
+    )
+    let browserWindow = NSRect(x: 1000, y: 120, width: 500, height: 700)
+
+    #expect(PreviewPanelPlacement.visibleFrame(for: browserWindow, screens: [leftScreen, rightScreen],
+                                                preferredScreenFrame: rightScreen.frame) == leftScreen.visibleFrame)
+    let equalOverlapWindow = NSRect(x: 1260, y: 120, width: 200, height: 700)
+    #expect(PreviewPanelPlacement.visibleFrame(for: equalOverlapWindow, screens: [leftScreen, rightScreen],
+                                                preferredScreenFrame: rightScreen.frame) == rightScreen.visibleFrame)
+}
+
 @Test func previewLoadingCooperatesWithTaskCancellation() async throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }

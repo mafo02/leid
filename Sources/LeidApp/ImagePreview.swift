@@ -73,6 +73,19 @@ struct DecodedPreviewImage: @unchecked Sendable {
 }
 
 enum PreviewPanelPlacement {
+    struct ScreenGeometry {
+        let frame: NSRect
+        let visibleFrame: NSRect
+    }
+
+    static func visibleFrame(for windowFrame: NSRect, screens: [ScreenGeometry],
+                             preferredScreenFrame: NSRect? = nil) -> NSRect? {
+        let areas = screens.map { intersectionArea(windowFrame, $0.frame) }
+        guard let largestIntersection = areas.max(), largestIntersection > 0 else { return nil }
+        let matchingScreens = zip(screens, areas).filter { $0.1 == largestIntersection }.map(\.0)
+        return (matchingScreens.first { $0.frame == preferredScreenFrame } ?? matchingScreens.first)?.visibleFrame
+    }
+
     static func centeredFrame(ofSize size: NSSize, within visibleFrame: NSRect) -> NSRect {
         let width = min(size.width, visibleFrame.width)
         let height = min(size.height, visibleFrame.height)
@@ -82,6 +95,12 @@ enum PreviewPanelPlacement {
             width: width,
             height: height
         )
+    }
+
+    private static func intersectionArea(_ first: NSRect, _ second: NSRect) -> CGFloat {
+        let intersection = first.intersection(second)
+        guard !intersection.isNull else { return 0 }
+        return intersection.width * intersection.height
     }
 }
 
@@ -294,8 +313,19 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     private func centerPanelOnOwningScreen() {
-        let targetScreen = owner?.view.window?.screen ?? NSScreen.main
-        guard let visibleFrame = targetScreen?.visibleFrame else { panel.center(); return }
+        let screens = NSScreen.screens.map { PreviewPanelPlacement.ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let browserWindow = owner?.view.window
+        let visibleFrame: NSRect?
+        if let browserWindow {
+            visibleFrame = PreviewPanelPlacement.visibleFrame(
+                for: browserWindow.frame,
+                screens: screens,
+                preferredScreenFrame: browserWindow.screen?.frame
+            ) ?? browserWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        } else {
+            visibleFrame = NSScreen.main?.visibleFrame
+        }
+        guard let visibleFrame else { panel.center(); return }
         let frame = PreviewPanelPlacement.centeredFrame(ofSize: panel.frame.size, within: visibleFrame)
         panel.setFrame(frame, display: false)
     }
