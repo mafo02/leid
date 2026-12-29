@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -139,6 +140,39 @@ import UniformTypeIdentifiers
     let equalOverlapWindow = NSRect(x: 1260, y: 120, width: 200, height: 700)
     #expect(PreviewPanelPlacement.visibleFrame(for: equalOverlapWindow, screens: [leftScreen, rightScreen],
                                                 preferredScreenFrame: rightScreen.frame) == rightScreen.visibleFrame)
+}
+
+@Test @MainActor func imageAssignmentAndLayoutDoNotResizePreviewPanel() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let largeImageURL = root.appendingPathComponent("large.png")
+    try makePreviewImage(at: largeImageURL, type: .png, width: 2400, height: 1600)
+    let image = try await Task.detached { try ImageLoader.load(largeImageURL) }.value
+
+    _ = NSApplication.shared
+    let panel = ImagePreviewPanel(
+        contentRect: NSRect(origin: .zero, size: NSSize(width: 760, height: 560)),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    let contentController = ImagePreviewContentController()
+    panel.contentViewController = contentController
+    panel.setContentSize(NSSize(width: 760, height: 560))
+    panel.contentView?.layoutSubtreeIfNeeded()
+
+    let initialPanelFrame = panel.frame
+    #expect(panel.contentView?.frame.size == NSSize(width: 760, height: 560))
+    contentController.show(image: image)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(panel.frame == initialPanelFrame)
+
+    panel.setContentSize(NSSize(width: 940, height: 700))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    let manuallyResizedFrame = panel.frame
+    contentController.show(image: image)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(panel.frame == manuallyResizedFrame)
 }
 
 @Test func previewLoadingCooperatesWithTaskCancellation() async throws {

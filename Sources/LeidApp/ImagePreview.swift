@@ -147,8 +147,8 @@ struct PreviewStateMachine: Equatable {
 }
 
 @MainActor
-private final class ImagePreviewContentController: NSViewController {
-    private let imageView = NSImageView()
+final class ImagePreviewContentController: NSViewController {
+    private let imageView = PreviewImageView()
     private let spinner = NSProgressIndicator()
     private let messageLabel = NSTextField(labelWithString: "")
 
@@ -214,6 +214,13 @@ private final class ImagePreviewContentController: NSViewController {
 }
 
 @MainActor
+private final class PreviewImageView: NSImageView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+}
+
+@MainActor
 private final class PreviewBackgroundView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
@@ -222,7 +229,7 @@ private final class PreviewBackgroundView: NSView {
 }
 
 @MainActor
-private final class ImagePreviewPanel: NSPanel {
+final class ImagePreviewPanel: NSPanel {
     var dismissAction: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
@@ -264,6 +271,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.dismissAction = { [weak self] in self?.dismiss() }
         panel.contentViewController = contentController
+        panel.setContentSize(NSSize(width: 760, height: 560))
     }
 
     func present(url: URL) {
