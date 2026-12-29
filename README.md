@@ -25,6 +25,8 @@ Leið is a native macOS filesystem browser. It opens in your home directory and 
 | Command-Shift-H | Toggle hidden items |
 | Command-A | Select all table rows, or select path text while editing |
 | Escape | Cancel path editing |
+| Space | Preview one selected JPEG or PNG in the browser table |
+| Space / Escape | Dismiss the image preview while its panel has focus |
 
 ## Build, launch, and test
 
@@ -39,8 +41,14 @@ swift test
 
 The application bundle is created at `build/Leið.app`. `./scripts/run.sh` expects the bundle to exist and does not rebuild it.
 
+## Image preview
+
+Select one `.jpg`, `.jpeg`, or `.png` file and press **Space** in the browser table. Extensions are matched without regard to case. The floating preview panel displays the image fitted to its content area; press **Space** or **Escape**, or use its close control, to return to the browser. Space keeps its normal text entry behaviour while the location field is being edited. Image loading is asynchronous and supports readable symbolic links.
+
+The initial preview supports JPEG and PNG only. It does not provide zoom, panning, previous or next image navigation, full-resolution inspection, or animated image playback. Invalid image content is shown as an in-panel error.
+
 ## Current limitations
 
-M1 is read-only. Leið does not provide file operations, recursive search, filtering, sorting controls, previews, Quick Look, tabs, or persistent preferences. Hidden-file visibility and navigation history last only for the current application session.
+Leið remains read-only. It does not provide file operations, recursive search, filtering, sorting controls, tabs, or persistent preferences. Hidden-file visibility and navigation history last only for the current application session.
 
 See the [product vision](docs/vision.md), [M0 specification](docs/milestones/M0.md), and [M1 specification](docs/milestones/M1.md).

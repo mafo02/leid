@@ -13,6 +13,8 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private var navigationTask: Task<Void, Never>?
     private var pathEditing = PathEditingState()
     private var isRestoringSelection = false
+    private var imagePreviewController: ImagePreviewController?
+    private var ownerWindowCloseObserver: NSObjectProtocol?
 
     private let backButton = NSButton(image: NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")!, target: nil, action: nil)
     private let forwardButton = NSButton(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Forward")!, target: nil, action: nil)
@@ -97,6 +99,27 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         view = root
         updatePresentation()
         loadDirectory(homeDirectory, direction: .new, selectsFirstItem: true)
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        guard ownerWindowCloseObserver == nil, let window = view.window else { return }
+        ownerWindowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.imagePreviewController?.dismiss() }
+        }
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        imagePreviewController?.dismiss()
+        if let ownerWindowCloseObserver {
+            NotificationCenter.default.removeObserver(ownerWindowCloseObserver)
+            self.ownerWindowCloseObserver = nil
+        }
     }
 
     private func configureControls() {
@@ -344,8 +367,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
             case .success(let snapshot):
                 guard self.browserState.commit(snapshot, for: request.id) else { return }
                 self.spinner.stopAnimation(nil)
-                self.tableView.reloadData()
-                self.restoreSelection()
+                self.reloadAndRestoreSelection()
                 self.locationLabel.stringValue = self.history.current.path
                 self.hiddenButton.state = self.showsHiddenItems ? .on : .off
                 if let path = self.pathEditing.locationDidChange(to: self.history.current.path) {
@@ -371,12 +393,31 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         }
     }
 
-    private func restoreSelection() {
+    private func reloadAndRestoreSelection() {
+        let authoritativeSelection = selectedURLs
         let rows = IndexSet(items.indices.filter { selectedURLs.contains(items[$0].url) })
         isRestoringSelection = true
+        tableView.reloadData()
         tableView.selectRowIndexes(rows, byExtendingSelection: false)
         isRestoringSelection = false
-        browserState.updateSelection(selectedURLs)
+        browserState.updateSelection(authoritativeSelection)
+    }
+
+    func previewSelectedImage() {
+        let urls = selectedURLs
+        guard urls.count == 1, let url = urls.first, ImagePreviewEligibility.isEligible(url) else { return }
+        if imagePreviewController == nil {
+            imagePreviewController = ImagePreviewController(owner: self)
+        }
+        imagePreviewController?.present(url: url)
+    }
+
+    func previewDidDismiss(_ controller: ImagePreviewController) {
+        guard imagePreviewController === controller else { return }
+        imagePreviewController = nil
+        if let window = view.window, window.isVisible, NSApp.isActive {
+            window.makeFirstResponder(tableView)
+        }
     }
 
     private func updatePresentation() {
@@ -423,6 +464,10 @@ final class BrowserTableView: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
+        if event.keyCode == 49 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+            browserController?.performBrowserAction(.preview)
+            return
+        }
         if !command && (event.keyCode == 36 || event.keyCode == 76) {
             browserController?.performBrowserAction(.open)
             return
@@ -443,13 +488,14 @@ final class BrowserTableView: NSTableView {
 }
 
 private extension BrowserViewController {
-    enum BrowserAction { case back, forward, parent, open }
+    enum BrowserAction { case back, forward, parent, open, preview }
     func performBrowserAction(_ action: BrowserAction) {
         switch action {
         case .back: goBack()
         case .forward: goForward()
         case .parent: goToParent()
         case .open: openSelectedItem()
+        case .preview: previewSelectedImage()
         }
     }
 }

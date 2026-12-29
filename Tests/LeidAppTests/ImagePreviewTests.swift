@@ -1,0 +1,157 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import LeidApp
+
+@Test func imagePreviewEligibilityRequiresOneExistingSupportedFile() throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let jpeg = root.appendingPathComponent("photo.JpG")
+    let png = root.appendingPathComponent("graphic.PNG")
+    let text = root.appendingPathComponent("notes.txt")
+    let directory = root.appendingPathComponent("folder.png")
+    try makePreviewImage(at: jpeg, type: .jpeg, width: 30, height: 20)
+    try makePreviewImage(at: png, type: .png, width: 20, height: 30)
+    try Data("text".utf8).write(to: text)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+
+    #expect(ImagePreviewEligibility.selectedImage(in: [jpeg]) == jpeg)
+    #expect(ImagePreviewEligibility.selectedImage(in: [png]) == png)
+    #expect(ImagePreviewEligibility.selectedImage(in: []) == nil)
+    #expect(ImagePreviewEligibility.selectedImage(in: [jpeg, png]) == nil)
+    #expect(!ImagePreviewEligibility.isEligible(text))
+    #expect(!ImagePreviewEligibility.isEligible(directory))
+    #expect(!ImagePreviewEligibility.isEligible(root.appendingPathComponent("missing.jpg")))
+
+    let link = root.appendingPathComponent("linked.png")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: png)
+    #expect(ImagePreviewEligibility.isEligible(link))
+}
+
+@Test func imageLoaderDecodesJpegAndPngWithExpectedAspectRatio() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let jpeg = root.appendingPathComponent("landscape.jpeg")
+    let png = root.appendingPathComponent("portrait.png")
+    try makePreviewImage(at: jpeg, type: .jpeg, width: 60, height: 40)
+    try makePreviewImage(at: png, type: .png, width: 20, height: 30)
+
+    let jpegImage = try await Task.detached { try ImageLoader.load(jpeg) }.value
+    let pngImage = try await Task.detached { try ImageLoader.load(png) }.value
+    #expect(jpegImage.cgImage.width == 60)
+    #expect(jpegImage.cgImage.height == 40)
+    #expect(abs(jpegImage.aspectRatio - 1.5) < 0.01)
+    #expect(pngImage.cgImage.width == 20)
+    #expect(pngImage.cgImage.height == 30)
+    #expect(abs(pngImage.aspectRatio - (2.0 / 3.0)) < 0.01)
+}
+
+@Test func imageLoaderReportsMissingCorruptAndUnsupportedContent() throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let missing = root.appendingPathComponent("missing.png")
+    let corrupt = root.appendingPathComponent("corrupt.png")
+    let unsupported = root.appendingPathComponent("text.png")
+    try Data([0, 1, 2, 3, 4, 5]).write(to: corrupt)
+    try Data("not an image".utf8).write(to: unsupported)
+
+    #expect(throws: PreviewLoadingError.missing) { try ImageLoader.load(missing) }
+    #expect(throws: (any Error).self) { try ImageLoader.load(corrupt) }
+    #expect(throws: (any Error).self) { try ImageLoader.load(unsupported) }
+}
+
+@Test func previewStateAcceptsOnlyCurrentLoadingResultsAndDismissalInvalidatesThem() {
+    var state = PreviewStateMachine()
+    #expect(state.presentation == .closed)
+    let first = state.begin()
+    #expect(state.presentation == .loading(first))
+    let second = state.begin()
+    #expect(state.presentation == .loading(second))
+    let obsoleteImageWasAccepted = state.showImage(for: first)
+    let obsoleteErrorWasAccepted = state.showError(for: first)
+    let currentErrorWasAccepted = state.showError(for: second)
+    #expect(!obsoleteImageWasAccepted)
+    #expect(!obsoleteErrorWasAccepted)
+    #expect(currentErrorWasAccepted)
+    #expect(state.presentation == .error(second))
+
+    let third = state.begin()
+    let currentImageWasAccepted = state.showImage(for: third)
+    #expect(currentImageWasAccepted)
+    #expect(state.presentation == .image(third))
+    state.dismiss()
+    #expect(state.presentation == .closed)
+    let lateImageWasAccepted = state.showImage(for: third)
+    let lateErrorWasAccepted = state.showError(for: third)
+    #expect(!lateImageWasAccepted)
+    #expect(!lateErrorWasAccepted)
+    #expect(state.presentation == .closed)
+}
+
+@Test func previewLoadingCooperatesWithTaskCancellation() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let image = root.appendingPathComponent("image.png")
+    try makePreviewImage(at: image, type: .png, width: 20, height: 10)
+    let gate = PreviewCancellationGate()
+    let task = Task.detached {
+        await gate.suspend()
+        return try ImageLoader.load(image)
+    }
+    await gate.waitUntilSuspended()
+    task.cancel()
+    await gate.release()
+    do {
+        _ = try await task.value
+        Issue.record("Expected cancellation before image decoding")
+    } catch is CancellationError {
+        // Expected: the decoder checks cancellation before opening the source.
+    } catch {
+        Issue.record("Unexpected cancellation error: \(error)")
+    }
+}
+
+private func makePreviewTemporaryDirectory() throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LeidPreviewTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    return directory
+}
+
+private func makePreviewImage(at url: URL, type: UTType, width: Int, height: Int) throws {
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let image = context.makeImage(),
+          let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+        throw PreviewLoadingError.decodingFailed
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { throw PreviewLoadingError.decodingFailed }
+}
+
+private actor PreviewCancellationGate {
+    private var suspended = false
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+    private var suspendedContinuation: CheckedContinuation<Void, Never>?
+
+    func suspend() async {
+        await withCheckedContinuation { continuation in
+            releaseContinuation = continuation
+            suspended = true
+            suspendedContinuation?.resume()
+            suspendedContinuation = nil
+        }
+    }
+
+    func waitUntilSuspended() async {
+        guard !suspended else { return }
+        await withCheckedContinuation { suspendedContinuation = $0 }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
