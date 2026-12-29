@@ -131,16 +131,222 @@ import Testing
     #expect(BrowserSelection.reconcile(selected, with: []) == [])
 }
 
-@Test func newestDirectoryRequestWinsIndependentOfCompletionOrder() {
-    var tracker = DirectoryRequestTracker()
-    let older = tracker.begin()
-    let newer = tracker.begin()
-    #expect(!tracker.isCurrent(older))
-    #expect(tracker.isCurrent(newer))
+@Test func browserStateKeepsSelectionByURLAcrossRefreshTransitions() throws {
+    let root = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let a = root.appendingPathComponent("a")
+    let b = root.appendingPathComponent("b")
+    let c = root.appendingPathComponent("c")
+    for url in [a, b, c] { try Data().write(to: url) }
+
+    var state = BrowserState(current: root)
+    let initial = try DirectoryReader.read(root)
+    let firstRequest = state.beginRequest(to: root)
+    let didCommitInitial = state.commit(initial, for: firstRequest.id)
+    #expect(didCommitInitial)
+    state.updateSelection([a, b])
+
+    let refresh = state.beginRequest(to: root)
+    state.updateSelection([b, c])
+    let reordered = DirectorySnapshot(directory: root, items: Array(initial.items.reversed()))
+    let didCommitRefresh = state.commit(reordered, for: refresh.id)
+    #expect(didCommitRefresh)
+    #expect(state.selectedURLs == [b, c])
+
+    state.updateSelection([a, b])
+    let hiddenChange = state.beginRequest(to: root, showsHiddenItems: true)
+    let hiddenItems = [a, c].map { testItem($0) }
+    let didCommitVisibility = state.commit(DirectorySnapshot(directory: root, items: hiddenItems), for: hiddenChange.id)
+    #expect(didCommitVisibility)
+    #expect(state.selectedURLs == [a])
+
+    let child = root.appendingPathComponent("child")
+    try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+    let navigation = state.beginRequest(to: child, direction: .new, selectsFirstItem: true)
+    let didCommitNavigation = state.commit(
+        DirectorySnapshot(directory: child, items: [testItem(child.appendingPathComponent("inside"))]),
+        for: navigation.id
+    )
+    #expect(didCommitNavigation)
+    #expect(state.selectedURLs == [child.appendingPathComponent("inside")])
+    #expect(sameFileLocation(state.history.current, child))
+}
+
+@Test func browserStateDropsRemovedItemsAndDoesNotTransferSelectionByRow() throws {
+    let root = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let selected = root.appendingPathComponent("selected")
+    let replacement = root.appendingPathComponent("replacement")
+    try Data().write(to: selected)
+    var state = BrowserState(current: root)
+    let initial = state.beginRequest(to: root)
+    let didCommitInitial = state.commit(DirectorySnapshot(directory: root, items: [testItem(selected)]), for: initial.id)
+    #expect(didCommitInitial)
+    state.updateSelection([selected])
+
+    try FileManager.default.removeItem(at: selected)
+    try Data().write(to: replacement)
+    let refresh = state.beginRequest(to: root)
+    let didCommitRefresh = state.commit(DirectorySnapshot(directory: root, items: [testItem(replacement)]), for: refresh.id)
+    #expect(didCommitRefresh)
+    #expect(state.selectedURLs.isEmpty)
+}
+
+@Test func browserStateOnlyCurrentRequestCanCommitOrClearLoadingState() throws {
+    let root = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let firstDirectory = root.appendingPathComponent("first")
+    let secondDirectory = root.appendingPathComponent("second")
+    try FileManager.default.createDirectory(at: firstDirectory, withIntermediateDirectories: false)
+    try FileManager.default.createDirectory(at: secondDirectory, withIntermediateDirectories: false)
+    var state = BrowserState(current: root)
+    let initial = state.beginRequest(to: root)
+    let didCommitInitial = state.commit(DirectorySnapshot(directory: root, items: []), for: initial.id)
+    #expect(didCommitInitial)
+
+    let older = state.beginRequest(to: firstDirectory, direction: .new, selectsFirstItem: true)
+    let latest = state.beginRequest(to: secondDirectory, direction: .new, selectsFirstItem: true)
+    let didCommitObsolete = state.commit(DirectorySnapshot(directory: firstDirectory, items: []), for: older.id)
+    let didFailObsolete = state.fail(requestID: older.id)
+    #expect(!didCommitObsolete)
+    #expect(!didFailObsolete)
+    #expect(state.activeRequest?.id == latest.id)
+    #expect(sameFileLocation(state.history.current, root))
+
+    let didFailLatest = state.fail(requestID: latest.id)
+    #expect(didFailLatest)
+    #expect(state.activeRequest == nil)
+    #expect(sameFileLocation(state.history.current, root))
+    #expect(state.history.backward.isEmpty)
+
+    let pending = state.beginRequest(to: firstDirectory, direction: .new)
+    let currentLocation = state.beginRequest(to: root)
+    let didCommitPending = state.commit(DirectorySnapshot(directory: firstDirectory, items: []), for: pending.id)
+    #expect(!didCommitPending)
+    #expect(state.activeRequest?.id == currentLocation.id)
+    let didCommitCurrent = state.commit(DirectorySnapshot(directory: root, items: []), for: currentLocation.id)
+    #expect(didCommitCurrent)
+    #expect(sameFileLocation(state.history.current, root))
+    #expect(state.history.backward.isEmpty)
+}
+
+@Test func hiddenVisibilityCommitsWithSnapshotAndFailurePreservesBoth() throws {
+    let root = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let visible = testItem(root.appendingPathComponent("visible"))
+    let hidden = testItem(root.appendingPathComponent(".hidden"), hidden: true)
+    var state = BrowserState(current: root)
+    let initial = state.beginRequest(to: root)
+    let didCommitInitial = state.commit(DirectorySnapshot(directory: root, items: [visible]), for: initial.id)
+    #expect(didCommitInitial)
+
+    let showHidden = state.beginRequest(to: root, showsHiddenItems: true)
+    #expect(state.showsHiddenItems == false)
+    let didCommitShowing = state.commit(DirectorySnapshot(directory: root, items: [visible, hidden]), for: showHidden.id)
+    #expect(didCommitShowing)
+    #expect(state.showsHiddenItems)
+    #expect(state.snapshot?.items.count == 2)
+
+    let hideHidden = state.beginRequest(to: root, showsHiddenItems: false)
+    let didFailHiding = state.fail(requestID: hideHidden.id)
+    #expect(didFailHiding)
+    #expect(state.showsHiddenItems)
+    #expect(state.snapshot?.items.count == 2)
+}
+
+@Test func rapidVisibilityChangesOnlyCommitLatestSnapshotAndSetting() {
+    let root = URL(fileURLWithPath: "/tmp/leid-visibility-state")
+    let visible = testItem(root.appendingPathComponent("visible"))
+    let hidden = testItem(root.appendingPathComponent(".hidden"), hidden: true)
+    var state = BrowserState(current: root)
+    let initial = state.beginRequest(to: root)
+    let didCommitInitial = state.commit(DirectorySnapshot(directory: root, items: [visible]), for: initial.id)
+    #expect(didCommitInitial)
+
+    let show = state.beginRequest(to: root, showsHiddenItems: true)
+    let hide = state.beginRequest(to: root, showsHiddenItems: false)
+    let didCommitObsoleteShow = state.commit(DirectorySnapshot(directory: root, items: [visible, hidden]), for: show.id)
+    #expect(!didCommitObsoleteShow)
+    #expect(state.showsHiddenItems == false)
+    #expect(state.snapshot?.items == [visible])
+
+    let didCommitLatestHide = state.commit(DirectorySnapshot(directory: root, items: [visible]), for: hide.id)
+    #expect(didCommitLatestHide)
+    #expect(state.showsHiddenItems == false)
+    #expect(state.snapshot?.items == [visible])
+}
+
+@Test func pathEditingOwnsDraftUntilSubmissionOrCancellation() {
+    var editing = PathEditingState()
+    editing.begin(with: "/committed")
+    editing.updateDraft("/draft being edited")
+    #expect(editing.locationDidChange(to: "/new committed") == nil)
+    #expect(editing.draft == "/draft being edited")
+
+    let restored = editing.cancel(committedPath: "/committed")
+    #expect(restored == "/committed")
+    #expect(!editing.isEditing)
+
+    editing.begin(with: "/committed")
+    editing.updateDraft("/submitted destination")
+    let submitted = editing.submit("/submitted destination")
+    #expect(submitted == "/submitted destination")
+    #expect(!editing.isEditing)
+    #expect(editing.locationDidChange(to: "/submitted destination") == "/submitted destination")
+}
+
+@Test func directoryReaderHonorsCancellationBeforeEnumeration() async {
+    let gate = CancellationGate()
+    let task = Task.detached {
+        await gate.suspend()
+        return try DirectoryReader.read(FileManager.default.temporaryDirectory)
+    }
+    await gate.waitUntilSuspended()
+    task.cancel()
+    await gate.release()
+    do {
+        _ = try await task.value
+        Issue.record("Expected cancellation before enumeration")
+    } catch is CancellationError {
+        // Expected: enumeration checks cancellation before filesystem work begins.
+    } catch {
+        Issue.record("Unexpected cancellation error: \(error)")
+    }
 }
 
 private func makeTemporaryDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LeidTests-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     return directory
+}
+
+private func testItem(_ url: URL, hidden: Bool = false) -> FileItem {
+    FileItem(url: normalizedFileURL(url), displayName: url.lastPathComponent, kind: .regularFile,
+             fileSize: nil, modificationDate: nil, isHidden: hidden,
+             isSymbolicLink: false, isBrowsableDirectory: false)
+}
+
+private actor CancellationGate {
+    private var isSuspended = false
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+    private var suspendedContinuation: CheckedContinuation<Void, Never>?
+
+    func suspend() async {
+        await withCheckedContinuation { continuation in
+            releaseContinuation = continuation
+            isSuspended = true
+            suspendedContinuation?.resume()
+            suspendedContinuation = nil
+        }
+    }
+
+    func waitUntilSuspended() async {
+        guard !isSuspended else { return }
+        await withCheckedContinuation { suspendedContinuation = $0 }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
 }

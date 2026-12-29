@@ -40,18 +40,6 @@ func sameFileLocation(_ lhs: URL, _ rhs: URL) -> Bool {
     return path(lhs) == path(rhs)
 }
 
-struct DirectoryRequestTracker: Sendable {
-    private(set) var currentID: UUID?
-
-    mutating func begin() -> UUID {
-        let id = UUID()
-        currentID = id
-        return id
-    }
-
-    func isCurrent(_ id: UUID) -> Bool { currentID == id }
-}
-
 enum BrowserSelection {
     static func reconcile(_ selectedURLs: Set<URL>, with visibleItems: [FileItem]) -> Set<URL> {
         selectedURLs.intersection(Set(visibleItems.map(\.url)))
@@ -72,6 +60,7 @@ enum DirectoryReaderError: LocalizedError {
 
 enum DirectoryReader {
     static func read(_ directory: URL, showHidden: Bool = false) throws -> DirectorySnapshot {
+        try Task.checkCancellation()
         let directory = normalizedFileURL(directory)
         var directoryFlag: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &directoryFlag) else {
@@ -91,10 +80,12 @@ enum DirectoryReader {
         var items: [FileItem] = []
         items.reserveCapacity(urls.count)
         for url in urls {
+            try Task.checkCancellation()
             do {
                 let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey,
                                                               .isSymbolicLinkKey, .fileSizeKey,
                                                               .contentModificationDateKey, .isHiddenKey])
+                try Task.checkCancellation()
                 let isLink = values.isSymbolicLink == true
                 let hidden = url.lastPathComponent.hasPrefix(".") || values.isHidden == true
                 guard showHidden || !hidden else { continue }
@@ -103,6 +94,7 @@ enum DirectoryReader {
                 let targetIsDirectory = isLink
                     ? FileManager.default.fileExists(atPath: url.resolvingSymlinksInPath().path, isDirectory: &linkTargetIsDirectory) && linkTargetIsDirectory.boolValue
                     : values.isDirectory == true
+                try Task.checkCancellation()
                 let kind: FileItemKind
                 if isLink {
                     kind = .symbolicLink
@@ -127,21 +119,27 @@ enum DirectoryReader {
                     isBrowsableDirectory: isLink && targetIsDirectory || kind == .directory
                 ))
             } catch {
+                if error is CancellationError { throw error }
+                try Task.checkCancellation()
                 // A disappearing or unreadable child should not hide the rest of the snapshot.
+                let isDotHidden = url.lastPathComponent.hasPrefix(".")
+                guard showHidden || !isDotHidden else { continue }
                 items.append(FileItem(
                     url: normalizedFileURL(url),
                     displayName: url.lastPathComponent,
                     kind: .other,
                     fileSize: nil,
                     modificationDate: nil,
-                    isHidden: url.lastPathComponent.hasPrefix("."),
+                    isHidden: isDotHidden,
                     isSymbolicLink: false,
                     isBrowsableDirectory: false
                 ))
             }
         }
 
+        try Task.checkCancellation()
         items.sort(by: orderedBefore)
+        try Task.checkCancellation()
         return DirectorySnapshot(directory: directory, items: items)
     }
 
@@ -204,5 +202,105 @@ struct NavigationHistory: Equatable, Sendable {
     var backDestination: URL? { backward.last }
     var forwardDestination: URL? { forward.last }
 
-    enum Direction: Sendable { case new, back, forward }
+    enum Direction: Equatable, Sendable { case new, back, forward }
+}
+
+struct BrowserRequest: Equatable, Sendable {
+    let id: UUID
+    let directory: URL
+    let direction: NavigationHistory.Direction?
+    let showsHiddenItems: Bool
+    let selectsFirstItem: Bool
+}
+
+struct BrowserState: Sendable {
+    private(set) var history: NavigationHistory
+    private(set) var snapshot: DirectorySnapshot?
+    private(set) var selectedURLs: Set<URL> = []
+    private(set) var showsHiddenItems = false
+    private(set) var activeRequest: BrowserRequest?
+
+    init(current: URL) {
+        history = NavigationHistory(current: current)
+    }
+
+    mutating func beginRequest(to directory: URL,
+                               direction: NavigationHistory.Direction? = nil,
+                               showsHiddenItems: Bool? = nil,
+                               selectsFirstItem: Bool = false) -> BrowserRequest {
+        let request = BrowserRequest(
+            id: UUID(),
+            directory: normalizedFileURL(directory),
+            direction: direction,
+            showsHiddenItems: showsHiddenItems ?? self.showsHiddenItems,
+            selectsFirstItem: selectsFirstItem
+        )
+        activeRequest = request
+        return request
+    }
+
+    mutating func updateSelection(_ urls: Set<URL>) {
+        selectedURLs = BrowserSelection.reconcile(urls, with: snapshot?.items ?? [])
+    }
+
+    @discardableResult
+    mutating func commit(_ snapshot: DirectorySnapshot, for requestID: UUID) -> Bool {
+        guard let request = activeRequest, request.id == requestID else { return false }
+        guard sameFileLocation(snapshot.directory, request.directory) else { return false }
+        if let direction = request.direction {
+            history.commit(snapshot.directory, as: direction)
+        }
+        self.snapshot = snapshot
+        showsHiddenItems = request.showsHiddenItems
+        if request.direction != nil {
+            selectedURLs = []
+            if request.selectsFirstItem, let first = snapshot.items.first {
+                selectedURLs.insert(first.url)
+            }
+        } else {
+            selectedURLs = BrowserSelection.reconcile(selectedURLs, with: snapshot.items)
+        }
+        activeRequest = nil
+        return true
+    }
+
+    @discardableResult
+    mutating func fail(requestID: UUID) -> Bool {
+        guard activeRequest?.id == requestID else { return false }
+        activeRequest = nil
+        return true
+    }
+}
+
+struct PathEditingState: Equatable, Sendable {
+    private(set) var draft: String?
+
+    var isEditing: Bool { draft != nil }
+
+    mutating func begin(with value: String) {
+        draft = value
+    }
+
+    mutating func updateDraft(_ value: String) {
+        guard isEditing else { return }
+        draft = value
+    }
+
+    mutating func endEditing() {
+        draft = nil
+    }
+
+    mutating func submit(_ value: String) -> String {
+        draft = nil
+        return value
+    }
+
+    mutating func cancel(committedPath: String) -> String {
+        draft = nil
+        return committedPath
+    }
+
+    func locationDidChange(to committedPath: String) -> String? {
+        isEditing ? nil : committedPath
+    }
 }

@@ -4,13 +4,15 @@ import AppKit
 final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
                                   NSControlTextEditingDelegate, NSTextFieldDelegate {
     private let homeDirectory = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
-    private var history: NavigationHistory
-    private var items: [FileItem] = []
-    private var selectedURLs: Set<URL> = []
-    private var showsHiddenItems = false
+    private var browserState: BrowserState
+    private var history: NavigationHistory { browserState.history }
+    private var items: [FileItem] { browserState.snapshot?.items ?? [] }
+    private var selectedURLs: Set<URL> { browserState.selectedURLs }
+    private var showsHiddenItems: Bool { browserState.showsHiddenItems }
     private var statusMessage: String?
-    private var requestTracker = DirectoryRequestTracker()
     private var navigationTask: Task<Void, Never>?
+    private var pathEditing = PathEditingState()
+    private var isRestoringSelection = false
 
     private let backButton = NSButton(image: NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")!, target: nil, action: nil)
     private let forwardButton = NSButton(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Forward")!, target: nil, action: nil)
@@ -26,7 +28,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private var scrollView: NSScrollView!
 
     init() {
-        history = NavigationHistory(current: homeDirectory)
+        browserState = BrowserState(current: homeDirectory)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -216,7 +218,9 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        selectedURLs = Set(tableView.selectedRowIndexes.compactMap { items.indices.contains($0) ? items[$0].url : nil })
+        guard !isRestoringSelection else { return }
+        let urls = Set(tableView.selectedRowIndexes.compactMap { items.indices.contains($0) ? items[$0].url : nil })
+        browserState.updateSelection(urls)
         updateStatus()
     }
 
@@ -254,9 +258,11 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     @objc func toggleHiddenItems() {
-        showsHiddenItems.toggle()
+        let currentRequestVisibility = browserState.activeRequest?.showsHiddenItems ?? showsHiddenItems
+        let requestedVisibility = !currentRequestVisibility
         hiddenButton.state = showsHiddenItems ? .on : .off
-        loadDirectory(history.current, direction: nil, selectsFirstItem: false)
+        loadDirectory(history.current, direction: nil, selectsFirstItem: false,
+                      showsHiddenItems: requestedVisibility)
     }
 
     @objc func focusPathEntry() {
@@ -266,18 +272,32 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     @objc private func submitPath() {
-        let destination = BrowserPath.resolve(pathField.stringValue, relativeTo: history.current, homeDirectory: homeDirectory)
-        guard !pathField.stringValue.isEmpty else { cancelPathEntry(); return }
-        guard destination != history.current else {
-            view.window?.makeFirstResponder(tableView)
-            return
-        }
-        navigate(to: destination)
+        let submittedPath = pathEditing.submit(pathField.stringValue)
+        guard !submittedPath.isEmpty else { cancelPathEntry(); return }
+        let destination = BrowserPath.resolve(submittedPath, relativeTo: history.current, homeDirectory: homeDirectory)
+        let isCurrentLocation = sameFileLocation(destination, history.current)
+        loadDirectory(destination, direction: isCurrentLocation ? nil : .new,
+                      selectsFirstItem: !isCurrentLocation)
     }
 
     private func cancelPathEntry() {
-        pathField.stringValue = history.current.path
+        pathField.stringValue = pathEditing.cancel(committedPath: history.current.path)
         view.window?.makeFirstResponder(tableView)
+    }
+
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        guard (notification.object as? NSTextField) === pathField else { return }
+        pathEditing.begin(with: pathField.stringValue)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard (notification.object as? NSTextField) === pathField else { return }
+        pathEditing.updateDraft(pathField.stringValue)
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard (notification.object as? NSTextField) === pathField else { return }
+        pathEditing.endEditing()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -298,40 +318,54 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         loadDirectory(destination, direction: .new, selectsFirstItem: true)
     }
 
-    private func loadDirectory(_ destination: URL, direction: NavigationHistory.Direction?, selectsFirstItem: Bool) {
+    private func loadDirectory(_ destination: URL, direction: NavigationHistory.Direction?, selectsFirstItem: Bool,
+                               showsHiddenItems requestedVisibility: Bool? = nil) {
         navigationTask?.cancel()
-        let id = requestTracker.begin()
-        let directory = normalizedFileURL(destination)
-        let showHidden = showsHiddenItems
-        let preserveSelection = direction == nil && sameFileLocation(directory, history.current) ? selectedURLs : []
+        let request = browserState.beginRequest(to: destination, direction: direction,
+                                                showsHiddenItems: requestedVisibility,
+                                                selectsFirstItem: selectsFirstItem)
+        let directory = request.directory
         statusMessage = "Loading…"
         updateStatus()
         spinner.startAnimation(nil)
         updateNavigationControls()
 
         navigationTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try DirectoryReader.read(directory, showHidden: showHidden) }
-            }.value
-            guard let self, self.requestTracker.isCurrent(id) else { return }
-            self.spinner.stopAnimation(nil)
+            let enumeration = Task.detached(priority: .userInitiated) {
+                Result { try DirectoryReader.read(directory, showHidden: request.showsHiddenItems) }
+            }
+            let result = await withTaskCancellationHandler {
+                await enumeration.value
+            } onCancel: {
+                enumeration.cancel()
+            }
+            guard let self else { return }
             switch result {
             case .success(let snapshot):
-                if let direction { self.history.commit(snapshot.directory, as: direction) }
-                self.items = snapshot.items
-                self.selectedURLs = direction == nil ? preserveSelection : []
+                guard self.browserState.commit(snapshot, for: request.id) else { return }
+                self.spinner.stopAnimation(nil)
                 self.tableView.reloadData()
-                if direction != nil && selectsFirstItem && !self.items.isEmpty {
-                    self.selectedURLs.insert(self.items[0].url)
-                }
                 self.restoreSelection()
                 self.locationLabel.stringValue = self.history.current.path
-                self.pathField.stringValue = self.history.current.path
+                self.hiddenButton.state = self.showsHiddenItems ? .on : .off
+                if let path = self.pathEditing.locationDidChange(to: self.history.current.path) {
+                    self.pathField.stringValue = path
+                }
                 self.statusMessage = nil
-                if selectsFirstItem { self.view.window?.makeFirstResponder(self.tableView) }
+                if request.selectsFirstItem && !self.pathEditing.isEditing { self.view.window?.makeFirstResponder(self.tableView) }
             case .failure(let error):
+                guard self.browserState.fail(requestID: request.id) else { return }
+                self.spinner.stopAnimation(nil)
+                if error is CancellationError {
+                    self.statusMessage = nil
+                    self.updatePresentation()
+                    return
+                }
+                self.hiddenButton.state = self.showsHiddenItems ? .on : .off
                 self.statusMessage = "Could not read \(directory.path): \(error.localizedDescription)"
-                self.pathField.stringValue = self.history.current.path
+                if let path = self.pathEditing.locationDidChange(to: self.history.current.path) {
+                    self.pathField.stringValue = path
+                }
             }
             self.updatePresentation()
         }
@@ -339,8 +373,10 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private func restoreSelection() {
         let rows = IndexSet(items.indices.filter { selectedURLs.contains(items[$0].url) })
+        isRestoringSelection = true
         tableView.selectRowIndexes(rows, byExtendingSelection: false)
-        selectedURLs = BrowserSelection.reconcile(selectedURLs, with: items)
+        isRestoringSelection = false
+        browserState.updateSelection(selectedURLs)
     }
 
     private func updatePresentation() {
@@ -360,7 +396,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
             statusLabel.stringValue = statusMessage
             return
         }
-        let selectedCount = tableView.selectedRowIndexes.count
+        let selectedCount = selectedURLs.count
         let itemCount = items.count
         let counts = "\(itemCount) item\(itemCount == 1 ? "" : "s")"
         statusLabel.stringValue = selectedCount == 0 ? counts : "\(counts) · \(selectedCount) selected"
