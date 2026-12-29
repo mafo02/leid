@@ -93,9 +93,10 @@ import UniformTypeIdentifiers
 
 @Test func previewPanelPlacementCentersInsideOffsetVisibleFrame() {
     let visibleFrame = NSRect(x: -2560, y: 120, width: 1920, height: 1000)
-    let frame = PreviewPanelPlacement.centeredFrame(ofSize: NSSize(width: 760, height: 560), within: visibleFrame)
-    #expect(frame.origin.x == -1980)
-    #expect(frame.origin.y == 340)
+    let frame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
+    #expect(frame.size == NSSize(width: 1536, height: 800))
+    #expect(frame.origin.x == -2368)
+    #expect(frame.origin.y == 220)
     #expect(frame.midX == visibleFrame.midX)
     #expect(frame.midY == visibleFrame.midY)
     #expect(frame.minX >= visibleFrame.minX)
@@ -104,10 +105,16 @@ import UniformTypeIdentifiers
     #expect(frame.maxY <= visibleFrame.maxY)
 }
 
-@Test func previewPanelPlacementShrinksToSmallUsableScreenArea() {
+@Test func previewPanelPlacementUsesScreenRelativeSizeOnSmallUsableArea() {
     let visibleFrame = NSRect(x: 1920, y: 0, width: 640, height: 480)
-    let frame = PreviewPanelPlacement.centeredFrame(ofSize: NSSize(width: 760, height: 560), within: visibleFrame)
-    #expect(frame == visibleFrame)
+    let frame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
+    #expect(frame.size == NSSize(width: 512, height: 384))
+    #expect(frame.midX == visibleFrame.midX)
+    #expect(frame.midY == visibleFrame.midY)
+    #expect(frame.minX >= visibleFrame.minX)
+    #expect(frame.maxX <= visibleFrame.maxX)
+    #expect(frame.minY >= visibleFrame.minY)
+    #expect(frame.maxY <= visibleFrame.maxY)
 }
 
 @Test func previewPlacementChoosesScreenContainingMostOfBrowserWindow() {
@@ -151,18 +158,19 @@ import UniformTypeIdentifiers
 
     _ = NSApplication.shared
     let panel = ImagePreviewPanel(
-        contentRect: NSRect(origin: .zero, size: NSSize(width: 760, height: 560)),
+        contentRect: NSRect(origin: .zero, size: NSSize(width: 320, height: 240)),
         styleMask: [.titled, .closable, .resizable],
         backing: .buffered,
         defer: false
     )
     let contentController = ImagePreviewContentController()
     panel.contentViewController = contentController
-    panel.setContentSize(NSSize(width: 760, height: 560))
+    let visibleFrame = NSRect(x: 200, y: 100, width: 1200, height: 900)
+    let initialPanelFrame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
+    panel.setFrame(initialPanelFrame, display: false)
     panel.contentView?.layoutSubtreeIfNeeded()
 
-    let initialPanelFrame = panel.frame
-    #expect(panel.contentView?.frame.size == NSSize(width: 760, height: 560))
+    #expect(panel.frame.size == NSSize(width: 960, height: 720))
     contentController.show(image: image)
     panel.contentView?.layoutSubtreeIfNeeded()
     #expect(panel.frame == initialPanelFrame)

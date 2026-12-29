@@ -73,6 +73,8 @@ struct DecodedPreviewImage: @unchecked Sendable {
 }
 
 enum PreviewPanelPlacement {
+    static let initialPanelSizeFraction: CGFloat = 0.8
+
     struct ScreenGeometry {
         let frame: NSRect
         let visibleFrame: NSRect
@@ -94,6 +96,14 @@ enum PreviewPanelPlacement {
             y: visibleFrame.minY + (visibleFrame.height - height) / 2,
             width: width,
             height: height
+        )
+    }
+
+    static func initialOuterFrame(within visibleFrame: NSRect) -> NSRect {
+        centeredFrame(
+            ofSize: NSSize(width: visibleFrame.width * initialPanelSizeFraction,
+                           height: visibleFrame.height * initialPanelSizeFraction),
+            within: visibleFrame
         )
     }
 
@@ -255,7 +265,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     init(owner: BrowserViewController) {
         self.owner = owner
         panel = ImagePreviewPanel(
-            contentRect: NSRect(origin: .zero, size: NSSize(width: 760, height: 560)),
+            contentRect: NSRect(origin: .zero, size: NSSize(width: 320, height: 240)),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -271,15 +281,15 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.dismissAction = { [weak self] in self?.dismiss() }
         panel.contentViewController = contentController
-        panel.setContentSize(NSSize(width: 760, height: 560))
     }
 
     func present(url: URL) {
+        let isNewPreviewSession = state.presentation == .closed
         loadingTask?.cancel()
         let requestID = state.begin()
         panel.title = url.lastPathComponent
         contentController.showLoading()
-        if !panel.isVisible { centerPanelOnOwningScreen() }
+        if isNewPreviewSession { sizeAndCenterPanelForNewSession() }
         panel.makeKeyAndOrderFront(nil)
 
         loadingTask = Task { [weak self] in
@@ -320,7 +330,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         owner?.previewDidDismiss(self)
     }
 
-    private func centerPanelOnOwningScreen() {
+    private func sizeAndCenterPanelForNewSession() {
         let screens = NSScreen.screens.map { PreviewPanelPlacement.ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
         let browserWindow = owner?.view.window
         let visibleFrame: NSRect?
@@ -334,7 +344,9 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             visibleFrame = NSScreen.main?.visibleFrame
         }
         guard let visibleFrame else { panel.center(); return }
-        let frame = PreviewPanelPlacement.centeredFrame(ofSize: panel.frame.size, within: visibleFrame)
+        let frame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
+        panel.minSize = NSSize(width: min(panel.minSize.width, frame.width),
+                               height: min(panel.minSize.height, frame.height))
         panel.setFrame(frame, display: false)
     }
 }
