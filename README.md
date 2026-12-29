@@ -43,9 +43,11 @@ The application bundle is created at `build/Leið.app`. `./scripts/run.sh` expec
 
 ## Image preview
 
-Select one `.jpg`, `.jpeg`, or `.png` file and press **Space** in the browser table. Extensions are matched without regard to case. The floating preview panel displays the image fitted to its content area; press **Space** or **Escape**, or use its close control, to return to the browser. Space keeps its normal text entry behaviour while the location field is being edited. Image loading is asynchronous and supports readable symbolic links.
+Select one `.jpg`, `.jpeg`, or `.png` file and press **Space** in the browser table. Extensions are matched without regard to case. The floating preview panel opens fitted to its viewport; press **Space** or **Escape**, or use its close control, to return to the browser. Space keeps its normal text entry behaviour while the location field is being edited. Full-resolution JPEG and PNG decoding is asynchronous and supports readable symbolic links.
 
-The initial preview supports JPEG and PNG only. It does not provide zoom, panning, previous or next image navigation, full-resolution inspection, or animated image playback. Invalid image content is shown as an in-panel error.
+Use **Command-0** to fit the image, **Command-1** for pixel-accurate 1:1, and **Command-Up/Down** to zoom in or out by 25%. Pinch to zoom, scroll or drag to pan, and double-click to toggle between fit and 1:1. The control strip shows the current backing-pixel-relative magnification. Supported magnification is 1% to 1600%, with lower fit values permitted for exceptionally large images. At 100%, each source pixel maps to one display backing pixel, so a 2x Retina display uses half as many logical points per source pixel as a 1x display.
+
+JPEG and PNG are supported. Full-resolution decode is currently limited to an estimated 512 MiB of 32-bit pixel storage; larger images show an in-panel error. Progressive loading, RAW formats, image navigation, animation, and persistent zoom state are not supported. Invalid image content is shown as an in-panel error.
 
 ## Current limitations
 

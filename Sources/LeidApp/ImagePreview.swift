@@ -34,7 +34,7 @@ enum PreviewLoadingError: LocalizedError {
 }
 
 enum ImageLoader {
-    static let maximumPixelDimension = 1600
+    static let maximumDecodedBytes: UInt64 = 512 * 1024 * 1024
 
     static func load(_ url: URL) throws -> DecodedPreviewImage {
         try Task.checkCancellation()
@@ -53,10 +53,20 @@ enum ImageLoader {
             throw PreviewLoadingError.unsupported
         }
         guard CGImageSourceGetCount(source) > 0 else { throw PreviewLoadingError.decodingFailed }
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+              width.uint64Value > 0, height.uint64Value > 0 else {
+            throw PreviewLoadingError.decodingFailed
+        }
+        guard isSafeDimensions(width: width.uint64Value, height: height.uint64Value),
+              width.uint64Value <= UInt64(Int.max), height.uint64Value <= UInt64(Int.max) else {
+            throw PreviewLoadingError.decodingFailed
+        }
         let options: CFDictionary = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maximumPixelDimension,
+            kCGImageSourceThumbnailMaxPixelSize: max(width.intValue, height.intValue),
             kCGImageSourceShouldCacheImmediately: true
         ] as CFDictionary
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
@@ -65,11 +75,74 @@ enum ImageLoader {
         try Task.checkCancellation()
         return DecodedPreviewImage(cgImage: image)
     }
+
+    static func isSafeDimensions(width: UInt64, height: UInt64) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let (pixelCount, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+        let (estimatedBytes, byteOverflow) = pixelCount.multipliedReportingOverflow(by: 4)
+        return !pixelOverflow && !byteOverflow && estimatedBytes <= maximumDecodedBytes
+    }
 }
 
 struct DecodedPreviewImage: @unchecked Sendable {
     let cgImage: CGImage
+    var pixelSize: NSSize { NSSize(width: cgImage.width, height: cgImage.height) }
     var aspectRatio: CGFloat { CGFloat(cgImage.width) / CGFloat(cgImage.height) }
+}
+
+enum ImageInspectionMode: Equatable { case fit, manual }
+
+struct ImageInspectionState: Equatable {
+    static let minimumMagnification: CGFloat = 0.01
+    static let maximumMagnification: CGFloat = 16
+    static let zoomStep: CGFloat = 1.25
+
+    private(set) var mode: ImageInspectionMode = .fit
+    private(set) var magnification: CGFloat = 1
+    private(set) var fitMagnification: CGFloat = 1
+
+    var effectiveMinimum: CGFloat { min(Self.minimumMagnification, fitMagnification) }
+
+    mutating func fit(image: NSSize, viewport: NSSize, backingScale: CGFloat) {
+        let scale = Self.validScale(backingScale)
+        let widthFit = max(0, viewport.width) * scale / max(1, image.width)
+        let heightFit = max(0, viewport.height) * scale / max(1, image.height)
+        let candidate = min(widthFit, heightFit)
+        fitMagnification = candidate.isFinite && candidate > 0 ? min(candidate, Self.maximumMagnification) : 1
+        magnification = fitMagnification
+        mode = .fit
+    }
+
+    mutating func setManual(_ value: CGFloat) {
+        guard value.isFinite, value > 0 else { return }
+        magnification = min(Self.maximumMagnification, max(effectiveMinimum, value))
+        mode = .manual
+    }
+
+    mutating func zoom(by factor: CGFloat) {
+        guard factor.isFinite, factor > 0 else { return }
+        setManual(magnification * factor)
+    }
+
+    mutating func viewportChanged(image: NSSize, viewport: NSSize, backingScale: CGFloat) {
+        if mode == .fit { fit(image: image, viewport: viewport, backingScale: backingScale) }
+    }
+
+    func presentationSize(image: NSSize, backingScale: CGFloat) -> NSSize {
+        let scale = Self.validScale(backingScale)
+        return NSSize(width: image.width * magnification / scale,
+                      height: image.height * magnification / scale)
+    }
+
+    func documentSize(image: NSSize, viewport: NSSize, backingScale: CGFloat) -> NSSize {
+        let imageSize = NSSize(width: image.width / Self.validScale(backingScale),
+                               height: image.height / Self.validScale(backingScale))
+        let scale = Self.validScale(magnification)
+        return NSSize(width: max(imageSize.width, viewport.width / scale),
+                      height: max(imageSize.height, viewport.height / scale))
+    }
+
+    static func validScale(_ scale: CGFloat) -> CGFloat { scale.isFinite && scale > 0 ? scale : 1 }
 }
 
 enum PreviewPanelPlacement {
@@ -158,16 +231,42 @@ struct PreviewStateMachine: Equatable {
 
 @MainActor
 final class ImagePreviewContentController: NSViewController {
+    private let scrollView = PreviewScrollView()
+    private let documentView = PreviewDocumentView()
     private let imageView = PreviewImageView()
     private let spinner = NSProgressIndicator()
     private let messageLabel = NSTextField(labelWithString: "")
+    private let zoomLabel = NSTextField(labelWithString: "")
+    private let zoomOutButton = NSButton()
+    private let zoomInButton = NSButton()
+    private let fitButton = NSButton()
+    private let oneToOneButton = NSButton()
+    private var image: DecodedPreviewImage?
+    private var inspection = ImageInspectionState()
+    var onDismiss: (() -> Void)?
 
     override func loadView() {
         let root = PreviewBackgroundView()
         root.translatesAutoresizingMaskIntoConstraints = false
-        imageView.translatesAutoresizingMaskIntoConstraints = false
+        let controls = NSStackView()
+        controls.orientation = .horizontal
+        controls.alignment = .centerY
+        controls.spacing = 6
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.allowsMagnification = true
+        scrollView.minMagnification = ImageInspectionState.minimumMagnification
+        scrollView.maxMagnification = ImageInspectionState.maximumMagnification
+        scrollView.drawsBackground = false
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.magnificationChanged = { [weak self] value, anchor in self?.nativeMagnificationChanged(value, anchor: anchor) }
+        imageView.translatesAutoresizingMaskIntoConstraints = true
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.imageAlignment = .alignCenter
+        imageView.inspectionController = self
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.style = .spinning
         spinner.controlSize = .regular
@@ -176,14 +275,26 @@ final class ImagePreviewContentController: NSViewController {
         messageLabel.alignment = .center
         messageLabel.textColor = .secondaryLabelColor
         messageLabel.lineBreakMode = .byWordWrapping
-        root.addSubview(imageView)
+        configure(zoomOutButton, symbol: "minus.magnifyingglass", label: "Zoom out", action: #selector(zoomOut))
+        configure(zoomInButton, symbol: "plus.magnifyingglass", label: "Zoom in", action: #selector(zoomIn))
+        configure(fitButton, symbol: "arrow.up.left.and.arrow.down.right", label: "Fit to window", action: #selector(fitToWindow))
+        configure(oneToOneButton, symbol: "1.magnifyingglass", label: "Pixel-accurate 1:1", action: #selector(oneToOne))
+        zoomLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        [zoomOutButton, zoomLabel, zoomInButton, fitButton, oneToOneButton].forEach(controls.addArrangedSubview)
+        documentView.addSubview(imageView)
+        scrollView.documentView = documentView
+        root.addSubview(controls)
+        root.addSubview(scrollView)
         root.addSubview(spinner)
         root.addSubview(messageLabel)
         NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
-            imageView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
-            imageView.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
-            imageView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
+            controls.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            controls.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            controls.heightAnchor.constraint(equalToConstant: 28),
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 5),
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             spinner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             messageLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
@@ -192,24 +303,40 @@ final class ImagePreviewContentController: NSViewController {
             messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -24)
         ])
         view = root
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         showLoading()
     }
 
     func showLoading() {
+        image = nil
         imageView.image = nil
+        imageView.frame = .zero
+        inspection = ImageInspectionState()
+        scrollView.magnification = 1
+        setControlsEnabled(false)
         messageLabel.stringValue = ""
         messageLabel.isHidden = true
         spinner.startAnimation(nil)
     }
 
     func show(image: DecodedPreviewImage) {
+        self.image = image
         spinner.stopAnimation(nil)
         messageLabel.isHidden = true
         imageView.image = NSImage(cgImage: image.cgImage, size: NSSize(width: image.cgImage.width, height: image.cgImage.height))
+        inspection.fit(image: image.pixelSize, viewport: scrollView.contentView.frame.size,
+                       backingScale: windowScale)
+        updateDocumentSize()
+        applyMagnification(anchor: nil)
+        setControlsEnabled(true)
+        updateControls()
     }
 
     func show(error: Error) {
+        self.image = nil
         imageView.image = nil
+        setControlsEnabled(false)
         spinner.stopAnimation(nil)
         messageLabel.stringValue = error.localizedDescription
         messageLabel.isHidden = false
@@ -217,14 +344,171 @@ final class ImagePreviewContentController: NSViewController {
 
     func clear() {
         spinner.stopAnimation(nil)
+        image = nil
         imageView.image = nil
+        imageView.frame = .zero
+        inspection = ImageInspectionState()
+        scrollView.magnification = 1
+        setControlsEnabled(false)
         messageLabel.stringValue = ""
         messageLabel.isHidden = true
+    }
+
+    private var windowScale: CGFloat { ImageInspectionState.validScale(view.window?.backingScaleFactor ?? 1) }
+
+    func backingScaleDidChange() { viewportChanged() }
+
+    func previewWindowDidBecomeKey() {
+        guard image != nil else { return }
+        applyMagnification(anchor: nil)
+    }
+
+    private func configure(_ button: NSButton, symbol: String, label: String, action: Selector) {
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        button.imagePosition = .imageOnly
+        button.bezelStyle = .toolbar
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.target = self
+        button.action = action
+    }
+
+    private func setControlsEnabled(_ enabled: Bool) {
+        [zoomOutButton, zoomInButton, fitButton, oneToOneButton].forEach { $0.isEnabled = enabled }
+    }
+
+    private func updateDocumentSize() {
+        guard let image else { return }
+        let scale = ImageInspectionState.validScale(windowScale)
+        let imageSize = NSSize(width: image.pixelSize.width / scale, height: image.pixelSize.height / scale)
+        let documentSize = inspection.documentSize(image: image.pixelSize,
+                                                   viewport: scrollView.contentView.frame.size,
+                                                   backingScale: windowScale)
+        documentView.frame = NSRect(origin: .zero, size: documentSize)
+        imageView.frame = NSRect(x: (documentSize.width - imageSize.width) / 2,
+                                 y: (documentSize.height - imageSize.height) / 2,
+                                 width: imageSize.width, height: imageSize.height)
+    }
+
+    private func applyMagnification(anchor: NSPoint?) {
+        guard image != nil else { return }
+        scrollView.minMagnification = inspection.effectiveMinimum
+        updateDocumentSize()
+        guard scrollView.window?.isVisible == true else {
+            updateControls()
+            return
+        }
+        scrollView.setMagnification(inspection.magnification, centeredAt: anchor ?? viewportCenter)
+        updateControls()
+    }
+
+    private func updateControls() {
+        let percent = Int((inspection.magnification * 100).rounded())
+        zoomLabel.stringValue = inspection.mode == .fit ? "Fit · \(percent)%" : "\(percent)%"
+        zoomOutButton.isEnabled = image != nil && inspection.magnification > inspection.effectiveMinimum
+        zoomInButton.isEnabled = image != nil && inspection.magnification < ImageInspectionState.maximumMagnification
+        fitButton.isEnabled = image != nil
+        oneToOneButton.isEnabled = image != nil
+    }
+
+    @objc private func zoomIn() { zoom(by: ImageInspectionState.zoomStep, anchor: viewportCenter) }
+    @objc private func zoomOut() { zoom(by: 1 / ImageInspectionState.zoomStep, anchor: viewportCenter) }
+    @objc private func fitToWindow() {
+        guard let image else { return }
+        inspection.fit(image: image.pixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
+        applyMagnification(anchor: nil)
+    }
+    @objc private func oneToOne() { inspection.setManual(1); applyMagnification(anchor: viewportCenter) }
+
+    private var viewportCenter: NSPoint {
+        NSPoint(x: scrollView.contentView.bounds.midX, y: scrollView.contentView.bounds.midY)
+    }
+
+    private func zoom(by factor: CGFloat, anchor: NSPoint?) {
+        guard image != nil else { return }
+        inspection.zoom(by: factor)
+        applyMagnification(anchor: anchor)
+    }
+
+    private func nativeMagnificationChanged(_ value: CGFloat, anchor: NSPoint) {
+        guard image != nil else { return }
+        inspection.setManual(value)
+        updateDocumentSize()
+        updateControls()
+    }
+
+    @objc private func viewportChanged() {
+        guard let image else { return }
+        let oldScale = lastBackingScale
+        lastBackingScale = windowScale
+        if oldScale != windowScale || inspection.mode == .fit {
+            inspection.viewportChanged(image: image.pixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
+            applyMagnification(anchor: nil)
+        } else {
+            updateDocumentSize()
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
+    private var lastBackingScale: CGFloat = 1
+
+    func handle(keyCode: UInt16, command: Bool) -> Bool {
+        guard command, image != nil else { return false }
+        switch keyCode {
+        case 29: fitToWindow(); return true
+        case 18: oneToOne(); return true
+        case 126: zoomIn(); return true
+        case 125: zoomOut(); return true
+        default: return false
+        }
+    }
+
+    fileprivate func toggleDoubleClick(at point: NSPoint) {
+        guard let image else { return }
+        if inspection.mode == .fit { inspection.setManual(1); applyMagnification(anchor: point) }
+        else { inspection.fit(image: image.pixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale); applyMagnification(anchor: nil) }
+    }
+}
+
+@MainActor
+private final class PreviewScrollView: NSScrollView {
+    var magnificationChanged: ((CGFloat, NSPoint) -> Void)?
+    override func magnify(with event: NSEvent) {
+        let anchor = contentView.convert(event.locationInWindow, from: nil)
+        super.magnify(with: event)
+        magnificationChanged?(magnification, anchor)
     }
 }
 
 @MainActor
 private final class PreviewImageView: NSImageView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    weak var inspectionController: ImagePreviewContentController?
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            let anchor = enclosingScrollView?.contentView.convert(event.locationInWindow, from: nil) ?? .zero
+            inspectionController?.toggleDoubleClick(at: anchor)
+            return
+        }
+        let start = event.locationInWindow
+        let origin = enclosingScrollView?.contentView.bounds.origin ?? .zero
+        while true {
+            guard let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true) else { break }
+            if next.type == .leftMouseUp { break }
+            guard let clip = enclosingScrollView?.contentView else { continue }
+            let current = next.locationInWindow
+            clip.scroll(to: NSPoint(x: origin.x - (current.x - start.x), y: origin.y + (current.y - start.y)))
+            enclosingScrollView?.reflectScrolledClipView(clip)
+        }
+    }
+}
+
+@MainActor
+private final class PreviewDocumentView: NSView {
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
@@ -246,6 +530,10 @@ final class ImagePreviewPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command),
+           (contentViewController as? ImagePreviewContentController)?.handle(keyCode: event.keyCode, command: true) == true {
+            return
+        }
         if event.keyCode == 49 || event.keyCode == 53 {
             dismissAction?()
             return
@@ -328,6 +616,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         loadingTask = nil
         contentController.clear()
         owner?.previewDidDismiss(self)
+    }
+
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        contentController.backingScaleDidChange()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        contentController.previewWindowDidBecomeKey()
     }
 
     private func sizeAndCenterPanelForNewSession() {

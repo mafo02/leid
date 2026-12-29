@@ -49,6 +49,75 @@ import UniformTypeIdentifiers
     #expect(abs(pngImage.aspectRatio - (2.0 / 3.0)) < 0.01)
 }
 
+@Test func imageLoaderPreservesFullResolutionAboveFormerThumbnailLimit() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for (name, type) in [("large.jpg", UTType.jpeg), ("large.png", UTType.png)] {
+        let url = root.appendingPathComponent(name)
+        try makePreviewImage(at: url, type: type, width: 2048, height: 1700)
+        let decoded = try await Task.detached { try ImageLoader.load(url) }.value
+        #expect(decoded.pixelSize == NSSize(width: 2048, height: 1700))
+        #expect(abs(decoded.aspectRatio - (2048.0 / 1700.0)) < 0.001)
+    }
+}
+
+@Test func imageLoaderAppliesOrientationAndRetainsPNGAlpha() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let oriented = root.appendingPathComponent("oriented.jpg")
+    let transparent = root.appendingPathComponent("transparent.png")
+    try makePreviewImage(at: oriented, type: .jpeg, width: 60, height: 40, orientation: 6)
+    try makePreviewImage(at: transparent, type: .png, width: 20, height: 30)
+    let orientedImage = try await Task.detached { try ImageLoader.load(oriented) }.value
+    let transparentImage = try await Task.detached { try ImageLoader.load(transparent) }.value
+    #expect(orientedImage.pixelSize == NSSize(width: 40, height: 60))
+    #expect(transparentImage.cgImage.alphaInfo != .none && transparentImage.cgImage.alphaInfo != .noneSkipFirst && transparentImage.cgImage.alphaInfo != .noneSkipLast)
+}
+
+@Test func imageLoaderRejectsUnsafeDimensionsBeforeAllocation() {
+    #expect(!ImageLoader.isSafeDimensions(width: 0, height: 100))
+    #expect(!ImageLoader.isSafeDimensions(width: UInt64.max, height: 2))
+    #expect(!ImageLoader.isSafeDimensions(width: 20_000, height: 20_000))
+    #expect(ImageLoader.isSafeDimensions(width: 10_000, height: 10_000))
+}
+
+@Test func inspectionStateUsesBackingPixelMagnificationSemantics() {
+    var state = ImageInspectionState()
+    state.fit(image: NSSize(width: 6000, height: 4000), viewport: NSSize(width: 900, height: 600), backingScale: 2)
+    #expect(state.mode == .fit)
+    #expect(state.magnification == 0.3)
+    #expect(state.presentationSize(image: NSSize(width: 6000, height: 4000), backingScale: 2) == NSSize(width: 900, height: 600))
+
+    state.setManual(1)
+    #expect(state.mode == .manual)
+    #expect(state.presentationSize(image: NSSize(width: 6000, height: 4000), backingScale: 2) == NSSize(width: 3000, height: 2000))
+    #expect(state.presentationSize(image: NSSize(width: 6000, height: 4000), backingScale: 1) == NSSize(width: 6000, height: 4000))
+    #expect(state.documentSize(image: NSSize(width: 6000, height: 4000), viewport: NSSize(width: 900, height: 600), backingScale: 2) == NSSize(width: 3000, height: 2000))
+    state.zoom(by: 1.25)
+    #expect(state.magnification == 1.25)
+    state.setManual(.infinity)
+    #expect(state.magnification == 1.25)
+}
+
+@Test func inspectionStateFitsAndClampsMagnification() {
+    var state = ImageInspectionState()
+    state.fit(image: NSSize(width: 100_000, height: 80_000), viewport: NSSize(width: 500, height: 400), backingScale: 2)
+    #expect(state.magnification == 0.01)
+    #expect(state.effectiveMinimum == 0.01)
+    state.setManual(0.001)
+    #expect(state.magnification == 0.01)
+    state.setManual(200)
+    #expect(state.magnification == 16)
+    state.fit(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 500, height: 400), backingScale: 2)
+    #expect(state.magnification == 8)
+    state.viewportChanged(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 200, height: 200), backingScale: 2)
+    #expect(state.magnification == 4)
+    #expect(state.documentSize(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 500, height: 400), backingScale: 2) == NSSize(width: 125, height: 100))
+    state.setManual(1.7)
+    state.viewportChanged(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 1000, height: 1000), backingScale: 1)
+    #expect(state.magnification == 1.7)
+}
+
 @Test func imageLoaderReportsMissingCorruptAndUnsupportedContent() throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -175,10 +244,20 @@ import UniformTypeIdentifiers
     panel.contentView?.layoutSubtreeIfNeeded()
     #expect(panel.frame == initialPanelFrame)
 
+    #expect(contentController.handle(keyCode: 18, command: true))
+    #expect(contentController.handle(keyCode: 126, command: true))
+    #expect(contentController.handle(keyCode: 125, command: true))
+    #expect(contentController.handle(keyCode: 29, command: true))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(panel.frame == initialPanelFrame)
+
     panel.setContentSize(NSSize(width: 940, height: 700))
     panel.contentView?.layoutSubtreeIfNeeded()
     let manuallyResizedFrame = panel.frame
     contentController.show(image: image)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(panel.frame == manuallyResizedFrame)
+    #expect(contentController.handle(keyCode: 18, command: true))
     panel.contentView?.layoutSubtreeIfNeeded()
     #expect(panel.frame == manuallyResizedFrame)
 }
@@ -212,7 +291,7 @@ private func makePreviewTemporaryDirectory() throws -> URL {
     return directory
 }
 
-private func makePreviewImage(at url: URL, type: UTType, width: Int, height: Int) throws {
+private func makePreviewImage(at url: URL, type: UTType, width: Int, height: Int, orientation: Int? = nil) throws {
     guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                   bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
@@ -220,7 +299,8 @@ private func makePreviewImage(at url: URL, type: UTType, width: Int, height: Int
           let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
         throw PreviewLoadingError.decodingFailed
     }
-    CGImageDestinationAddImage(destination, image, nil)
+    let properties: CFDictionary? = orientation.map { [kCGImagePropertyOrientation: $0] as CFDictionary }
+    CGImageDestinationAddImage(destination, image, properties)
     guard CGImageDestinationFinalize(destination) else { throw PreviewLoadingError.decodingFailed }
 }
 
