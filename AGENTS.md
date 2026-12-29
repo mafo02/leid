@@ -325,3 +325,27 @@ Resource efficiency must not compromise correctness.
 
 Implement the smallest complete solution that satisfies
 the approved milestone.
+
+
+## Keyboard layout independence
+
+Leið must support non-US keyboard layouts naturally.
+
+The Swedish keyboard layout is the initial reference
+for international keyboard compatibility.
+
+When designing keyboard interactions:
+
+- Prefer directional keys for navigation.
+- Prefer letter-based command shortcuts.
+- Avoid US-specific punctuation shortcuts.
+- Respect native text-editing conventions.
+- Do not assume US physical key positions.
+- Expose frequently used actions through menus
+  or other discoverable interface elements.
+
+Keyboard shortcuts must be evaluated for practical
+usability, not merely technical availability.
+
+Do not introduce a configurable keybinding framework
+until explicitly required by an approved milestone.
