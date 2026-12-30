@@ -412,6 +412,10 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         imagePreviewController?.present(url: url)
     }
 
+    func adjacentPreviewImage(to url: URL, direction: PreviewImageNavigationDirection) -> URL? {
+        PreviewImageNavigation.adjacentImage(in: items, currentURL: url, direction: direction)
+    }
+
     func previewDidDismiss(_ controller: ImagePreviewController) {
         guard imagePreviewController === controller else { return }
         imagePreviewController = nil

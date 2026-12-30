@@ -17,6 +17,31 @@ enum ImagePreviewEligibility {
     }
 }
 
+enum PreviewImageNavigationDirection: Equatable { case previous, next }
+
+enum PreviewImageNavigation {
+    static func adjacentImage(in items: [FileItem], currentURL: URL,
+                              direction: PreviewImageNavigationDirection) -> URL? {
+        let images = items.map(\.url).filter { ImagePreviewEligibility.isEligible($0) }
+        guard let index = images.firstIndex(where: { sameFileLocation($0, currentURL) }) else { return nil }
+        let destination = index + (direction == .next ? 1 : -1)
+        guard images.indices.contains(destination) else { return nil }
+        return images[destination]
+    }
+}
+
+enum PreviewMagnificationShortcut: Equatable {
+    case zoomIn
+    case zoomOut
+
+    static func action(characters: String, unmodifiedCharacters: String, shift: Bool) -> Self? {
+        if characters.contains("+") || (unmodifiedCharacters == "=" && shift) { return .zoomIn }
+        if characters.contains("´") || characters.contains("`") ||
+            unmodifiedCharacters.contains("´") || unmodifiedCharacters.contains("`") { return .zoomOut }
+        return nil
+    }
+}
+
 enum PreviewLoadingError: LocalizedError {
     case missing
     case unreadable
@@ -468,6 +493,18 @@ final class ImagePreviewContentController: NSViewController {
         }
     }
 
+    func handleMagnificationShortcut(characters: String, unmodifiedCharacters: String, shift: Bool) -> Bool {
+        guard image != nil,
+              let action = PreviewMagnificationShortcut.action(characters: characters,
+                                                               unmodifiedCharacters: unmodifiedCharacters,
+                                                               shift: shift) else { return false }
+        switch action {
+        case .zoomIn: zoomIn()
+        case .zoomOut: zoomOut()
+        }
+        return true
+    }
+
     fileprivate func toggleDoubleClick(at point: NSPoint) {
         guard let image else { return }
         if inspection.mode == .fit { inspection.setManual(1); applyMagnification(anchor: point) }
@@ -533,18 +570,28 @@ private final class PreviewBackgroundView: NSView {
 @MainActor
 final class ImagePreviewPanel: NSPanel {
     var dismissAction: (() -> Void)?
+    var navigateAction: ((PreviewImageNavigationDirection) -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     override func keyDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command),
-           (contentViewController as? ImagePreviewContentController)?.handle(keyCode: event.keyCode, command: true) == true {
-            return
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers.contains(.command), let contentController = contentViewController as? ImagePreviewContentController {
+            if contentController.handle(keyCode: event.keyCode, command: true) ||
+                contentController.handleMagnificationShortcut(characters: event.characters ?? "",
+                                                              unmodifiedCharacters: event.charactersIgnoringModifiers ?? "",
+                                                              shift: modifiers.contains(.shift)) {
+                return
+            }
         }
         if event.keyCode == 49 || event.keyCode == 53 {
             dismissAction?()
             return
+        }
+        if modifiers.intersection([.command, .option, .control]).isEmpty {
+            if event.keyCode == 123 { navigateAction?(.previous); return }
+            if event.keyCode == 124 { navigateAction?(.next); return }
         }
         super.keyDown(with: event)
     }
@@ -556,6 +603,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private let panel: ImagePreviewPanel
     private let contentController = ImagePreviewContentController()
     private var state = PreviewStateMachine()
+    private var currentURL: URL?
     private var loadingTask: Task<Void, Never>?
 
     init(owner: BrowserViewController) {
@@ -576,6 +624,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         panel.minSize = NSSize(width: 320, height: 240)
         panel.delegate = self
         panel.dismissAction = { [weak self] in self?.dismiss() }
+        panel.navigateAction = { [weak self] direction in self?.navigateImage(direction) }
         panel.contentViewController = contentController
     }
 
@@ -583,6 +632,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let isNewPreviewSession = state.presentation == .closed
         loadingTask?.cancel()
         let requestID = state.begin()
+        currentURL = url
         panel.title = url.lastPathComponent
         contentController.showLoading()
         if isNewPreviewSession { sizeAndCenterPanelForNewSession() }
@@ -614,6 +664,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         state.dismiss()
         loadingTask?.cancel()
         loadingTask = nil
+        currentURL = nil
         contentController.clear()
         panel.close()
     }
@@ -622,8 +673,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         state.dismiss()
         loadingTask?.cancel()
         loadingTask = nil
+        currentURL = nil
         contentController.clear()
         owner?.previewDidDismiss(self)
+    }
+
+    private func navigateImage(_ direction: PreviewImageNavigationDirection) {
+        guard let currentURL, let nextURL = owner?.adjacentPreviewImage(to: currentURL, direction: direction) else { return }
+        present(url: nextURL)
     }
 
     func windowDidChangeBackingProperties(_ notification: Notification) {

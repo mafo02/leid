@@ -31,6 +31,39 @@ import UniformTypeIdentifiers
     #expect(ImagePreviewEligibility.isEligible(link))
 }
 
+@Test func previewKeyboardMagnificationShortcutsRecognizePlusAndAcuteAccent() {
+    #expect(PreviewMagnificationShortcut.action(characters: "+", unmodifiedCharacters: "=", shift: true) == .zoomIn)
+    #expect(PreviewMagnificationShortcut.action(characters: "=", unmodifiedCharacters: "=", shift: true) == .zoomIn)
+    #expect(PreviewMagnificationShortcut.action(characters: "´", unmodifiedCharacters: "´", shift: false) == .zoomOut)
+    #expect(PreviewMagnificationShortcut.action(characters: "", unmodifiedCharacters: "´", shift: false) == .zoomOut)
+    #expect(PreviewMagnificationShortcut.action(characters: "`", unmodifiedCharacters: "`", shift: false) == .zoomOut)
+    #expect(PreviewMagnificationShortcut.action(characters: "-", unmodifiedCharacters: "-", shift: false) == nil)
+}
+
+@Test func previewImageNavigationSkipsUnsupportedItemsAndStopsAtFolderEdges() throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = root.appendingPathComponent("01.jpg")
+    let text = root.appendingPathComponent("02.txt")
+    let second = root.appendingPathComponent("03.png")
+    let third = root.appendingPathComponent("04.jpeg")
+    try makePreviewImage(at: first, type: .jpeg, width: 10, height: 10)
+    try Data("text".utf8).write(to: text)
+    try makePreviewImage(at: second, type: .png, width: 10, height: 10)
+    try makePreviewImage(at: third, type: .jpeg, width: 10, height: 10)
+    let items = [first, text, second, third].map { url in
+        FileItem(url: url, displayName: url.lastPathComponent, kind: .regularFile,
+                 fileSize: nil, modificationDate: nil, isHidden: false,
+                 isSymbolicLink: false, isBrowsableDirectory: false)
+    }
+
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: first, direction: .next) == second)
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: second, direction: .previous) == first)
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: second, direction: .next) == third)
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: first, direction: .previous) == nil)
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: third, direction: .next) == nil)
+}
+
 @Test func imageLoaderDecodesJpegAndPngWithExpectedAspectRatio() async throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
