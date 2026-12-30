@@ -15,7 +15,7 @@ enum ImagePreviewEligibility {
     }
 
     static func supportsImageExtension(_ url: URL) -> Bool {
-        ["jpg", "jpeg", "png"].contains(url.pathExtension.lowercased())
+        ["jpg", "jpeg", "png"].contains(url.pathExtension.lowercased()) || RawImageFormat.forURL(url) != nil
     }
 }
 
@@ -416,6 +416,11 @@ final class ImagePreviewContentController: NSViewController {
     private var imageRequestID: UUID?
     private var representationQuality: ImageRepresentationQuality?
     private var qualityStatus: PreviewRepresentationStatus?
+    private var representationType: ImageRepresentationType?
+    private var representationIdentity: PreviewResourceIdentity?
+    private var representationGeometryIsCompatible = true
+    var deliberateMagnificationAction: ((CGFloat) -> Void)?
+    var explicitRAWDevelopmentAction: (() -> Void)?
     private var inspection = ImageInspectionState()
     private var isApplyingMagnification = false
     var onDismiss: (() -> Void)?
@@ -423,8 +428,15 @@ final class ImagePreviewContentController: NSViewController {
     var currentMagnification: CGFloat { inspection.magnification }
     var currentSourcePixelSize: NSSize? { sourcePixelSize }
     var currentRepresentationPixelSize: NSSize? { image?.pixelSize }
+    var currentRepresentationDecodedBytes: UInt64 {
+        guard let image else { return 0 }
+        return image.estimatedDecodedBytes ?? UInt64.max
+    }
     var currentRepresentationQuality: ImageRepresentationQuality? { representationQuality }
     var currentQualityStatus: PreviewRepresentationStatus? { qualityStatus }
+    var currentRepresentationType: ImageRepresentationType? { representationType }
+    var currentRepresentationIdentity: PreviewResourceIdentity? { representationIdentity }
+    var currentRepresentationGeometryIsCompatible: Bool { representationGeometryIsCompatible }
     var currentDocumentFrame: NSRect { documentView.frame }
     var currentDisplayedImageFrame: NSRect { imageView.frame }
     var isPreviewImageVisible: Bool { image != nil && !imageView.isHidden }
@@ -533,6 +545,9 @@ final class ImagePreviewContentController: NSViewController {
         imageRequestID = nil
         representationQuality = nil
         qualityStatus = nil
+        representationType = nil
+        representationIdentity = nil
+        representationGeometryIsCompatible = true
         imageView.image = nil
         imageView.frame = .zero
         if !preservingInspection {
@@ -548,12 +563,18 @@ final class ImagePreviewContentController: NSViewController {
     func show(representation: ImageRepresentation, status: PreviewRepresentationStatus,
               preservingInspection: Bool = false) {
         if imageRequestID == representation.requestID, let representationQuality,
+           self.representationType == representation.type,
            representation.quality < representationQuality { return }
         let isQualityReplacement = imageRequestID == representation.requestID && image != nil
-        if isQualityReplacement, sourcePixelSize != representation.sourcePixelSize { return }
+        let inspectedAnchor = isQualityReplacement ? sourceAnchorAtViewportCenter() : nil
+        let isCompatibleReplacement = isQualityReplacement && representation.geometryIsCompatible &&
+            sourcePixelSize == representation.sourcePixelSize
         imageRequestID = representation.requestID
         representationQuality = representation.quality
         qualityStatus = status
+        representationType = representation.type
+        representationIdentity = representation.sourceIdentity
+        representationGeometryIsCompatible = representation.geometryIsCompatible
         image = representation.image
         sourcePixelSize = representation.sourcePixelSize
         spinner.stopAnimation(nil)
@@ -561,18 +582,20 @@ final class ImagePreviewContentController: NSViewController {
         imageView.image = NSImage(cgImage: representation.image.cgImage,
                                   size: NSSize(width: representation.sourcePixelSize.width,
                                                height: representation.sourcePixelSize.height))
-        if isQualityReplacement {
+        if isCompatibleReplacement {
             setControlsEnabled(true)
             updateControls()
             return
         }
-        if !preservingInspection { inspection = ImageInspectionState() }
+        if !preservingInspection && !isQualityReplacement { inspection = ImageInspectionState() }
         inspection.imageDidLoad(image: representation.sourcePixelSize, viewport: scrollView.contentView.frame.size,
                                 backingScale: windowScale,
-                                preservingManualMagnification: preservingInspection)
+                                preservingManualMagnification: preservingInspection || isQualityReplacement)
         lastViewportSize = scrollView.contentView.frame.size
         lastBackingScale = windowScale
-        applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
+        applyMagnification(sourceAnchor: isQualityReplacement ? (inspectedAnchor ?? NSPoint(x: 0.5, y: 0.5))
+                                                              : NSPoint(x: 0.5, y: 0.5),
+                           centeringAnchor: true)
         setControlsEnabled(true)
         updateControls()
     }
@@ -589,6 +612,9 @@ final class ImagePreviewContentController: NSViewController {
         imageRequestID = nil
         representationQuality = nil
         qualityStatus = nil
+        representationType = nil
+        representationIdentity = nil
+        representationGeometryIsCompatible = true
         imageView.image = nil
         setControlsEnabled(false)
         spinner.stopAnimation(nil)
@@ -603,6 +629,9 @@ final class ImagePreviewContentController: NSViewController {
         imageRequestID = nil
         representationQuality = nil
         qualityStatus = nil
+        representationType = nil
+        representationIdentity = nil
+        representationGeometryIsCompatible = true
         imageView.image = nil
         imageView.frame = .zero
         inspection = ImageInspectionState()
@@ -738,6 +767,10 @@ final class ImagePreviewContentController: NSViewController {
         switch qualityStatus {
         case .upgrading: qualitySuffix = " · Loading full quality"
         case .limited: qualitySuffix = " · Reduced quality"
+        case .embedded: qualitySuffix = " · Embedded preview"
+        case .developing: qualitySuffix = " · Developing RAW…"
+        case .developed: qualitySuffix = " · Developed RAW"
+        case .developmentUnavailable: qualitySuffix = " · RAW development unavailable"
         case .full, .none: qualitySuffix = ""
         }
         switch inspection.mode {
@@ -767,6 +800,7 @@ final class ImagePreviewContentController: NSViewController {
     @objc private func oneToOne() {
         inspection.setManual(1)
         applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
+        deliberateMagnificationAction?(inspection.magnification)
     }
 
     private var viewportCenter: NSPoint {
@@ -775,8 +809,12 @@ final class ImagePreviewContentController: NSViewController {
 
     private func zoom(by factor: CGFloat, anchor: NSPoint?) {
         guard image != nil else { return }
+        let previousMagnification = inspection.magnification
         inspection.zoom(by: factor)
         applyMagnification(anchor: anchor)
+        if factor > 1 && inspection.magnification > previousMagnification {
+            deliberateMagnificationAction?(inspection.magnification)
+        }
     }
 
     private func sourceAnchorAtViewportCenter() -> NSPoint? {
@@ -791,6 +829,7 @@ final class ImagePreviewContentController: NSViewController {
 
     func nativeMagnificationChanged(_ value: CGFloat, anchorInWindow: NSPoint) {
         guard image != nil else { return }
+        let previousMagnification = inspection.magnification
         let sourceDocumentPoint = documentView.convert(anchorInWindow, from: nil)
         let sourceAnchor = PreviewViewportGeometry.sourceAnchor(pointInDocument: sourceDocumentPoint,
                                                                 imageFrame: imageView.frame)
@@ -799,6 +838,7 @@ final class ImagePreviewContentController: NSViewController {
         let viewportPoint = scrollView.contentView.convert(anchorInWindow, from: nil)
         preserveSourceAnchor(sourceAnchor, atViewportPoint: viewportPoint)
         updateControls()
+        if inspection.magnification > previousMagnification { deliberateMagnificationAction?(inspection.magnification) }
     }
 
     private func preserveSourceAnchor(_ sourceAnchor: NSPoint, atViewportPoint point: NSPoint) {
@@ -908,6 +948,11 @@ final class ImagePreviewContentController: NSViewController {
         let option = modifiers.contains(.option)
         let control = modifiers.contains(.control)
         if command && !option && !control && !modifiers.contains(.shift) {
+            if PreviewRAWDevelopmentShortcut.matches(characters: characters, unmodifiedCharacters: unmodifiedCharacters) {
+                guard representationType == .embeddedRAW else { return false }
+                explicitRAWDevelopmentAction?()
+                return true
+            }
             if let action = PreviewMagnificationShortcut.action(characters: characters, unmodifiedCharacters: unmodifiedCharacters) {
                 action == .zoomIn ? zoomIn() : zoomOut()
                 return true
@@ -925,6 +970,12 @@ final class ImagePreviewContentController: NSViewController {
             return pan(dx: dx, dy: dy)
         }
         return false
+    }
+
+    func setDevelopmentStatus(_ status: PreviewRepresentationStatus) {
+        guard image != nil else { return }
+        qualityStatus = status
+        updateControls()
     }
 
 }
@@ -1028,6 +1079,12 @@ final class ImagePreviewWindow: NSWindow {
     @objc func previewFit(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.fit) }
     @objc func previewNaturalFit(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.naturalFit) }
     @objc func previewOneToOne(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.oneToOne) }
+    @objc func developRAW(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.explicitRAWDevelopmentAction?() }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(developRAW(_:)) else { return true }
+        return (contentViewController as? ImagePreviewContentController)?.currentRepresentationType == .embeddedRAW
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -1100,6 +1157,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var fullscreenInspection: WindowedInspectionSnapshot?
     private var fullscreenState = PreviewFullscreenState()
     private var attachment = PreviewAttachmentState()
+    private var isRAWDevelopmentPending = false
     var isAttachedToBrowser: Bool { attachment.isAttached }
 
     init(owner: BrowserViewController, coordinator: ImageLoadingCoordinator = .shared) {
@@ -1129,6 +1187,12 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         window.navigateAction = { [weak self] direction in self?.navigateImage(direction) }
         window.toggleFullscreenAction = { [weak self] in self?.toggleFullscreen() }
         window.contentViewController = contentController
+        contentController.deliberateMagnificationAction = { [weak self] magnification in
+            self?.requestRAWDevelopmentIfNeeded(magnification: magnification)
+        }
+        contentController.explicitRAWDevelopmentAction = { [weak self] in
+            self?.requestRAWDevelopment(trigger: .explicitCommand)
+        }
     }
 
     deinit {
@@ -1141,6 +1205,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             return
         }
         let isNewPreviewSession = state.presentation == .closed
+        isRAWDevelopmentPending = false
         attachment.establishBrowserContext()
         let effectivePreservation = preservingInspection ||
             (!isNewPreviewSession && contentController.inspectionSnapshot.mode == .manual)
@@ -1185,17 +1250,56 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             presentInitialWindow(requestID: requestID, geometry: geometry)
         case .representation(let representation, let status):
             guard state.showImage(for: requestID) else { return }
+            if status == .developed { isRAWDevelopmentPending = false }
             if representation.quality == .reduced || representation.quality == .full {
                 contentController.show(representation: representation, status: status,
                                        preservingInspection: true)
                 logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality == .full ? "full" : "reduced", privacy: .public)")
             }
+        case .developmentState(let status):
+            if case .developmentUnavailable = status { isRAWDevelopmentPending = false }
+            if case .developing = status { isRAWDevelopmentPending = true }
+            contentController.setDevelopmentStatus(status)
         case .failure(let message):
+            isRAWDevelopmentPending = false
+            if contentController.currentRepresentationType == .embeddedRAW {
+                contentController.setDevelopmentStatus(.developmentUnavailable(message))
+                return
+            }
             presentInitialWindow(requestID: requestID, geometry: nil)
             guard state.showError(for: requestID) else { return }
             logger.error("initial_representation_failed id=\(requestID.uuidString, privacy: .public)")
             contentController.show(error: NSError(domain: "Leid.ImagePreview", code: 1,
                                                   userInfo: [NSLocalizedDescriptionKey: message]))
+        }
+    }
+
+    private func requestRAWDevelopmentIfNeeded(magnification: CGFloat) {
+        guard contentController.currentRepresentationType == .embeddedRAW,
+              let sourceSize = contentController.currentSourcePixelSize,
+              let embeddedSize = contentController.currentRepresentationPixelSize else { return }
+        let threshold = RAWDevelopmentPolicy.threshold(source: sourceSize, embedded: embeddedSize,
+                                                       geometricallyCompatible: contentController.currentRepresentationGeometryIsCompatible)
+        guard RAWDevelopmentPolicy.shouldDevelop(magnification: magnification, threshold: threshold) else { return }
+        requestRAWDevelopment(trigger: .magnificationThreshold)
+    }
+
+    private func requestRAWDevelopment(trigger: RAWDevelopmentTrigger) {
+        guard !isRAWDevelopmentPending,
+              contentController.currentRepresentationType == .embeddedRAW,
+              let requestID = state.activeRequestID, let currentURL else { return }
+        let sequence = Self.makeSubmissionSequence()
+        activeSubmissionSequence = sequence
+        isRAWDevelopmentPending = true
+        contentController.setDevelopmentStatus(.developing)
+        Task { [weak self, coordinator] in
+            guard let self else { return }
+            _ = await coordinator.submitDevelopment(id: requestID, sequence: sequence, url: currentURL,
+                                                     trigger: trigger,
+                                                     expectedIdentity: self.contentController.currentRepresentationIdentity,
+                                                     retainedBytes: self.contentController.currentRepresentationDecodedBytes) { [weak self] resultID, event in
+                self?.receive(event, requestID: resultID)
+            }
         }
     }
 

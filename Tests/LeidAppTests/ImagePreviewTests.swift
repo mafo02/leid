@@ -32,6 +32,269 @@ import UniformTypeIdentifiers
     #expect(ImagePreviewEligibility.isEligible(link))
 }
 
+@Test func rawFormatEligibilityAndMagnificationThresholdPolicy() {
+    for extensionName in ["dng", "cr2", "cr3", "raf"] {
+        #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/PHOTO.\(extensionName.uppercased())")) != nil)
+    }
+    #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/other.NEF")) == .nef)
+    #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/other.txt")) == nil)
+    #expect(RAWDevelopmentPolicy.geometriesAreCompatible(NSSize(width: 6000, height: 4000), NSSize(width: 1500, height: 1000)))
+    let threshold = RAWDevelopmentPolicy.threshold(source: NSSize(width: 6000, height: 4000),
+                                                   embedded: NSSize(width: 1800, height: 800),
+                                                   geometricallyCompatible: true)
+    #expect(threshold == 0.2)
+    #expect(!RAWDevelopmentPolicy.shouldDevelop(magnification: 0.199, threshold: threshold))
+    #expect(!RAWDevelopmentPolicy.shouldDevelop(magnification: 0.2, threshold: threshold))
+    #expect(RAWDevelopmentPolicy.shouldDevelop(magnification: 0.2001, threshold: threshold))
+    #expect(RAWDevelopmentPolicy.threshold(source: NSSize(width: 6000, height: 4000),
+                                           embedded: NSSize(width: 1800, height: 800),
+                                           geometricallyCompatible: false) == nil)
+    #expect(ImagePreviewEligibility.supportsImageExtension(URL(fileURLWithPath: "/tmp/image.CR3")))
+    #expect(ImagePreviewEligibility.supportsImageExtension(URL(fileURLWithPath: "/tmp/image.JPG")))
+    #expect(!ImagePreviewEligibility.supportsImageExtension(URL(fileURLWithPath: "/tmp/notes.txt")))
+    #expect(PreviewRAWDevelopmentShortcut.matches(characters: "D", unmodifiedCharacters: "d"))
+    #expect(!PreviewRAWDevelopmentShortcut.matches(characters: "x", unmodifiedCharacters: "x"))
+    #expect(RAWDevelopmentPolicy.orientedSize(width: 6000, height: 4000, orientation: 6) == NSSize(width: 4000, height: 6000))
+}
+
+@Test func rawDevelopmentRejectsSourceChangesAndRetainsEmbeddedPreviewOnFailure() async throws {
+    let image = try makeSyntheticPreviewImage(width: 320, height: 240)
+    let expectedIdentity = PreviewResourceIdentity(fileSize: 10, modificationTime: 1, resourceIdentifier: "old")
+    let currentIdentity = PreviewResourceIdentity(fileSize: 10, modificationTime: 2, resourceIdentifier: "new")
+    let mismatchCalls = DecodeCallProbe()
+    let mismatchEvents = LoadingEventProbe()
+    let mismatchBackend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: image.pixelSize,
+                                               rawMetadata: RAWImageMetadata(format: .raf,
+                                                                             developedPixelSize: image.pixelSize,
+                                                                             identity: expectedIdentity)) },
+        decode: { _, _ in image }, embeddedRAW: { _ in mismatchCalls.record("embedded"); return image },
+        developRAW: { _, _ in mismatchCalls.record("developed"); return image },
+        resourceIdentity: { _ in currentIdentity })
+    let mismatchCoordinator = ImageLoadingCoordinator(backend: mismatchBackend)
+    let mismatchID = UUID()
+    await mismatchCoordinator.submit(id: mismatchID, sequence: 30, url: URL(fileURLWithPath: "/tmp/changed.raf")) {
+        mismatchEvents.record(resultID: $0, event: $1)
+    }
+    await mismatchCoordinator.waitUntilIdle()
+    #expect(mismatchEvents.snapshot().contains { if case .failure = $0.1 { true } else { false } })
+    #expect(!mismatchCalls.contains("embedded"))
+    #expect(!mismatchCalls.contains("developed"))
+
+    let events = LoadingEventProbe()
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: image.pixelSize,
+                                               rawMetadata: RAWImageMetadata(format: .dng, developedPixelSize: image.pixelSize, identity: nil)) },
+        decode: { _, _ in image }, embeddedRAW: { _ in image },
+        developRAW: { _, _ in throw PreviewLoadingError.decodingFailed })
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    let url = URL(fileURLWithPath: "/tmp/failing.dng")
+    await coordinator.submit(id: id, sequence: 31, url: url) { events.record(resultID: $0, event: $1) }
+    await events.waitForRepresentation(for: id)
+    await coordinator.waitUntilIdle()
+    await coordinator.submitDevelopment(id: id, sequence: 32, url: url, trigger: .explicitCommand,
+                                        expectedIdentity: nil) { events.record(resultID: $0, event: $1) }
+    await coordinator.waitUntilIdle()
+    let observed = events.snapshot()
+    #expect(observed.contains { if case .developmentState(.developmentUnavailable) = $0.1 { true } else { false } })
+    #expect(observed.contains { if case .representation(let value, .embedded) = $0.1 { value.type == .embeddedRAW } else { false } })
+    #expect(!observed.contains { if case .representation(_, .developed) = $0.1 { true } else { false } })
+}
+
+@Test func rawDevelopmentPreflightIncludesRetainedEmbeddedAllocation() async throws {
+    let events = LoadingEventProbe()
+    let image = try makeSyntheticPreviewImage(width: 64, height: 32)
+    let calls = DecodeCallProbe()
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 1000, height: 1000),
+                                               rawMetadata: RAWImageMetadata(format: .cr2,
+                                                                             developedPixelSize: NSSize(width: 1000, height: 1000),
+                                                                             identity: nil)) },
+        decode: { _, _ in image }, embeddedRAW: { _ in image },
+        developRAW: { _, _ in calls.record("develop"); return image })
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    await coordinator.submitDevelopment(id: UUID(), sequence: 40, url: URL(fileURLWithPath: "/tmp/large.cr2"),
+                                        trigger: .explicitCommand, expectedIdentity: nil,
+                                        retainedBytes: ImageLoadingPolicy.maximumDecodedBytes) { events.record(resultID: $0, event: $1) }
+    await coordinator.waitUntilIdle()
+    #expect(!calls.contains("develop"))
+    #expect(events.snapshot().contains { if case .developmentState(.developmentUnavailable) = $0.1 { true } else { false } })
+}
+
+@Test func rawDevelopmentCancellationKeepsSingleSlotAndLatestPendingRequestWins() async throws {
+    let gate = DecodeTestGate()
+    let calls = DecodeCallProbe()
+    let obsoleteEvents = LoadingEventProbe()
+    let latestEvents = LoadingEventProbe()
+    let image = try makeSyntheticPreviewImage(width: 128, height: 96)
+    let geometry = PreviewImageGeometry(pixelSize: image.pixelSize,
+                                        rawMetadata: RAWImageMetadata(format: .raf,
+                                                                      developedPixelSize: image.pixelSize,
+                                                                      identity: nil))
+    let backend = ImageLoadingBackend(geometry: { _ in geometry }, decode: { _, _ in image },
+                                      embeddedRAW: { _ in image }, developRAW: { url, _ in
+        calls.record(url.lastPathComponent)
+        if url.lastPathComponent == "first.raf" { gate.blockUntilReleased() }
+        return image
+    })
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    await coordinator.submitDevelopment(id: id, sequence: 50, url: URL(fileURLWithPath: "/tmp/first.raf"),
+                                        trigger: .explicitCommand, expectedIdentity: nil) {
+        obsoleteEvents.record(resultID: $0, event: $1)
+    }
+    await gate.waitUntilStarted()
+    await coordinator.submitDevelopment(id: id, sequence: 51, url: URL(fileURLWithPath: "/tmp/latest.raf"),
+                                        trigger: .explicitCommand, expectedIdentity: nil) {
+        latestEvents.record(resultID: $0, event: $1)
+    }
+    let waiting = await coordinator.snapshot()
+    #expect(waiting.activeDecodeCount == 1)
+    #expect(waiting.hasPendingRequest)
+    gate.release()
+    await latestEvents.waitForRepresentation(for: id)
+    await coordinator.waitUntilIdle()
+    let finished = await coordinator.snapshot()
+    #expect(finished.peakDecodeCount == 1)
+    #expect(calls.contains("first.raf"))
+    #expect(calls.contains("latest.raf"))
+    #expect(!obsoleteEvents.snapshot().contains { $0.0 == id && isAnyRepresentation($0.1) })
+    #expect(latestEvents.snapshot().contains { $0.0 == id && isAnyRepresentation($0.1) })
+}
+
+@Test func rawCoordinatorUsesEmbeddedPreviewUntilExplicitDevelopment() async throws {
+    let events = LoadingEventProbe()
+    let calls = DecodeCallProbe()
+    let embedded = try makeSyntheticPreviewImage(width: 1500, height: 1000)
+    let developed = try makeSyntheticPreviewImage(width: 6000, height: 4000)
+    let geometry = PreviewImageGeometry(pixelSize: NSSize(width: 6000, height: 4000),
+                                        rawMetadata: RAWImageMetadata(format: .dng,
+                                                                      developedPixelSize: NSSize(width: 6000, height: 4000),
+                                                                      identity: nil))
+    let backend = ImageLoadingBackend(geometry: { _ in geometry },
+                                      decode: { _, _ in Issue.record("Raster decode must not be used for RAW"); return embedded },
+                                      embeddedRAW: { _ in calls.record("embedded"); return embedded },
+                                      developRAW: { _, _ in calls.record("developed"); return developed })
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let url = URL(fileURLWithPath: "/tmp/photo.dng")
+    let id = UUID()
+    await coordinator.submit(id: id, sequence: 10, url: url) { events.record(resultID: $0, event: $1) }
+    await events.waitForRepresentation(for: id)
+    await coordinator.waitUntilIdle()
+    let initial = events.snapshot().compactMap { _, event -> ImageRepresentation? in
+        if case .representation(let value, .embedded) = event { return value }
+        return nil
+    }.first
+    #expect(initial?.type == .embeddedRAW)
+    #expect(initial?.quality == .reduced)
+    #expect(!calls.contains("developed"))
+
+    let developmentEvents = LoadingEventProbe()
+    await coordinator.submitDevelopment(id: id, sequence: 11, url: url, trigger: .explicitCommand,
+                                        expectedIdentity: nil) { developmentEvents.record(resultID: $0, event: $1) }
+    await developmentEvents.waitForRepresentation(for: id)
+    await coordinator.waitUntilIdle()
+    let replacement = developmentEvents.snapshot().compactMap { _, event -> ImageRepresentation? in
+        if case .representation(let value, .developed) = event { return value }
+        return nil
+    }.first
+    #expect(replacement?.type == .developedRAW)
+    #expect(replacement?.quality == .full)
+    #expect(calls.contains("developed"))
+    let snapshot = await coordinator.snapshot()
+    #expect(snapshot.peakDecodeCount == 1)
+}
+
+@Test func rawMissingEmbeddedPreviewAutomaticallyFallsBackToDevelopment() async throws {
+    let events = LoadingEventProbe()
+    let image = try makeSyntheticPreviewImage(width: 600, height: 400)
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: image.pixelSize,
+                                               rawMetadata: RAWImageMetadata(format: .cr3, developedPixelSize: nil, identity: nil)) },
+        decode: { _, _ in image }, embeddedRAW: { _ in nil }, developRAW: { _, _ in image })
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    await coordinator.submit(id: id, sequence: 20, url: URL(fileURLWithPath: "/tmp/no-preview.cr3")) {
+        events.record(resultID: $0, event: $1)
+    }
+    await events.waitForRepresentation(for: id)
+    await coordinator.waitUntilIdle()
+    #expect(events.snapshot().contains { if case .developmentState(.developing) = $0.1 { true } else { false } })
+    #expect(events.snapshot().contains { if case .representation(let value, .developed) = $0.1 { value.type == .developedRAW } else { false } })
+}
+
+@Test @MainActor func rawKeyboardCommandAndDeliberateMagnificationRouting() throws {
+    _ = NSApplication.shared
+    let controller = ImagePreviewContentController()
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 320),
+                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { window.close() }
+    window.contentViewController = controller
+    let image = try makeSyntheticPreviewImage(width: 100, height: 80)
+    let id = UUID()
+    controller.show(representation: ImageRepresentation(requestID: id, sourcePixelSize: NSSize(width: 400, height: 320),
+                                                        image: image, quality: .reduced, type: .embeddedRAW,
+                                                        geometryIsCompatible: true),
+                    status: .embedded)
+    var explicitRequests = 0
+    var magnifications: [CGFloat] = []
+    controller.explicitRAWDevelopmentAction = { explicitRequests += 1 }
+    controller.deliberateMagnificationAction = { magnifications.append($0) }
+    controller.performCommand(.fit)
+    controller.performCommand(.naturalFit)
+    controller.userInitiatedWindowResize(preservingSourceAnchor: nil)
+    #expect(magnifications.isEmpty)
+    #expect(controller.handle(keyCode: 12, modifiers: [.command], characters: "d", unmodifiedCharacters: "d"))
+    #expect(explicitRequests == 1)
+    #expect(controller.handle(keyCode: 126, modifiers: [.command], characters: "", unmodifiedCharacters: ""))
+    #expect(magnifications.count == 1 && magnifications[0] > 1)
+    #expect(controller.handle(keyCode: 18, modifiers: [.command], characters: "1", unmodifiedCharacters: "1"))
+    #expect(magnifications.count == 2 && magnifications[1] == 1)
+
+    controller.show(representation: ImageRepresentation(requestID: UUID(), sourcePixelSize: image.pixelSize,
+                                                        image: image, quality: .full), status: .full)
+    #expect(!controller.handle(keyCode: 12, modifiers: [.command], characters: "d", unmodifiedCharacters: "d"))
+    #expect(explicitRequests == 1)
+}
+
+@Test @MainActor func rawRepresentationReplacementPreservesInspectionAndWindowFrame() throws {
+    _ = NSApplication.shared
+    let embedded = try makeSyntheticPreviewImage(width: 400, height: 300)
+    let developed = try makeSyntheticPreviewImage(width: 800, height: 600)
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
+                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { window.close() }
+    let controller = ImagePreviewContentController()
+    window.contentViewController = controller
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let id = UUID()
+    let sourceSize = NSSize(width: 1600, height: 1200)
+    let developItem = NSMenuItem(title: "Develop RAW", action: #selector(ImagePreviewWindow.developRAW(_:)), keyEquivalent: "d")
+    #expect(!window.validateMenuItem(developItem))
+    controller.show(representation: ImageRepresentation(requestID: id, sourcePixelSize: sourceSize,
+                                                        image: embedded, quality: .reduced, type: .embeddedRAW,
+                                                        geometryIsCompatible: true), status: .embedded)
+    #expect(window.validateMenuItem(developItem))
+    #expect(controller.handle(keyCode: 18, command: true))
+    #expect(controller.handle(keyCode: 126, command: true))
+    let magnification = controller.currentMagnification
+    let anchor = try #require(controller.currentSourceAnchorAtViewportCenter)
+    let frame = window.frame
+    controller.show(representation: ImageRepresentation(requestID: id, sourcePixelSize: sourceSize,
+                                                        image: developed, quality: .full, type: .developedRAW,
+                                                        geometryIsCompatible: true), status: .developed,
+                    preservingInspection: true)
+    #expect(controller.currentMagnification == magnification)
+    #expect(controller.currentRepresentationType == .developedRAW)
+    #expect(!window.validateMenuItem(developItem))
+    #expect(window.frame == frame)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - anchor.x) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - anchor.y) < 0.001)
+}
+
 @Test func previewKeyboardMagnificationShortcutsRecognizeSwedishCharacters() {
     #expect(PreviewMagnificationShortcut.action(characters: "ö", unmodifiedCharacters: "ö") == .zoomIn)
     #expect(PreviewMagnificationShortcut.action(characters: "Ö", unmodifiedCharacters: "ö") == .zoomIn)
@@ -483,11 +746,13 @@ import UniformTypeIdentifiers
     let text = root.appendingPathComponent("02.txt")
     let second = root.appendingPathComponent("03.png")
     let third = root.appendingPathComponent("04.jpeg")
+    let raw = root.appendingPathComponent("05.RaF")
     try makePreviewImage(at: first, type: .jpeg, width: 10, height: 10)
     try Data("text".utf8).write(to: text)
     try makePreviewImage(at: second, type: .png, width: 10, height: 10)
     try makePreviewImage(at: third, type: .jpeg, width: 10, height: 10)
-    let items = [first, text, second, third].map { url in
+    try Data("synthetic RAW candidate".utf8).write(to: raw)
+    let items = [first, text, second, third, raw].map { url in
         FileItem(url: url, displayName: url.lastPathComponent, kind: .regularFile,
                  fileSize: nil, modificationDate: nil, isHidden: false,
                  isSymbolicLink: false, isBrowsableDirectory: false)
@@ -496,8 +761,10 @@ import UniformTypeIdentifiers
     #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: first, direction: .next) == second)
     #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: second, direction: .previous) == first)
     #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: second, direction: .next) == third)
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: third, direction: .next) == raw)
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: raw, direction: .previous) == third)
     #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: first, direction: .previous) == nil)
-    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: third, direction: .next) == nil)
+    #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: raw, direction: .next) == nil)
 }
 
 @Test func imageLoaderDecodesJpegAndPngWithExpectedAspectRatio() async throws {

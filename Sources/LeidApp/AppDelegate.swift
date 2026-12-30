@@ -91,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         previewMenu.addItem(menuItem("Natural Fit", action: #selector(ImagePreviewWindow.previewNaturalFit(_:)), key: "2"))
         previewMenu.addItem(menuItem("Fit to Viewport", action: #selector(ImagePreviewWindow.previewFit(_:)), key: "0"))
         previewMenu.addItem(menuItem("Pixel-Accurate 1:1", action: #selector(ImagePreviewWindow.previewOneToOne(_:)), key: "1"))
+        previewMenu.addItem(menuItem("Develop RAW", action: #selector(ImagePreviewWindow.developRAW(_:)), key: "d"))
         previewMenu.addItem(menuItem("Toggle Fullscreen", action: #selector(ImagePreviewWindow.togglePreviewFullscreen(_:)), key: "f", modifiers: [.control, .command]))
         previewMenuItem.submenu = previewMenu
         mainMenu.addItem(previewMenuItem)

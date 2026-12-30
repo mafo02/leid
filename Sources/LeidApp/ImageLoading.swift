@@ -14,12 +14,14 @@ enum PreviewLoadingError: LocalizedError, Equatable {
         switch self {
         case .missing: "The image is no longer available."
         case .unreadable: "The image could not be read."
-        case .unsupported: "This file does not contain a supported JPEG or PNG image."
+        case .unsupported: "This file does not contain a supported image."
         case .decodingFailed: "The image could not be decoded."
-        case .resourceLimit: "The image is too large to decode at full resolution. A reduced preview is available."
+        case .resourceLimit: "This image representation exceeds Leið's decoded-image resource budget."
         }
     }
 }
+
+private struct RawEmbeddedPreviewMissing: Error {}
 
 enum ImageRepresentationQuality: Int, Comparable, Sendable {
     case reduced
@@ -44,6 +46,9 @@ struct ImageRepresentation: @unchecked Sendable {
     let sourcePixelSize: NSSize
     let image: DecodedPreviewImage
     let quality: ImageRepresentationQuality
+    var type: ImageRepresentationType = .raster
+    var sourceIdentity: PreviewResourceIdentity? = nil
+    var geometryIsCompatible: Bool = true
 }
 
 enum ImageLoadingPolicy {
@@ -67,10 +72,17 @@ enum ImageLoadingPolicy {
         let (total, overflow) = full.addingReportingOverflow(retainedBytes)
         return !overflow && total <= aggregateRepresentationBudget
     }
+
+    static func permitsRepresentation(_ image: DecodedPreviewImage, retainedBytes: UInt64 = 0) -> Bool {
+        guard let bytes = image.estimatedDecodedBytes else { return false }
+        let (total, overflow) = bytes.addingReportingOverflow(retainedBytes)
+        return !overflow && bytes <= maximumDecodedBytes && total <= aggregateRepresentationBudget
+    }
 }
 
 struct PreviewImageGeometry: Equatable, Sendable {
     let pixelSize: NSSize
+    var rawMetadata: RAWImageMetadata? = nil
 }
 
 enum ImageLoader {
@@ -81,6 +93,21 @@ enum ImageLoader {
 
     static func geometry(_ url: URL) throws -> PreviewImageGeometry {
         try Task.checkCancellation()
+        if let format = RawImageFormat.forURL(url) {
+            let metadata = NativeRAWImageDecoder.metadata(url, format: format)
+            if let developedSize = metadata.developedPixelSize {
+                return PreviewImageGeometry(pixelSize: developedSize, rawMetadata: metadata)
+            }
+            guard let source = try source(for: url, validateRasterType: false),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+                  let height = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
+                return PreviewImageGeometry(pixelSize: .zero, rawMetadata: metadata)
+            }
+            return PreviewImageGeometry(pixelSize: orientedSize(width: width.doubleValue, height: height.doubleValue,
+                                                                orientation: (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1),
+                                        rawMetadata: metadata)
+        }
         guard let source = try source(for: url),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
@@ -128,7 +155,7 @@ enum ImageLoader {
 
     static func load(_ url: URL) throws -> DecodedPreviewImage { try decode(url, quality: .full) }
 
-    private static func source(for url: URL) throws -> CGImageSource? {
+    private static func source(for url: URL, validateRasterType: Bool = true) throws -> CGImageSource? {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { throw PreviewLoadingError.missing }
         guard !isDirectory.boolValue else { throw PreviewLoadingError.unsupported }
@@ -137,7 +164,7 @@ enum ImageLoader {
             throw PreviewLoadingError.unreadable
         }
         guard let typeIdentifier = CGImageSourceGetType(source), let imageType = UTType(typeIdentifier as String),
-              imageType.conforms(to: .jpeg) || imageType.conforms(to: .png), CGImageSourceGetCount(source) > 0 else {
+              (imageType.conforms(to: .jpeg) || imageType.conforms(to: .png) || !validateRasterType), CGImageSourceGetCount(source) > 0 else {
             throw PreviewLoadingError.unsupported
         }
         return source
@@ -153,17 +180,37 @@ enum PreviewRepresentationStatus: Equatable, Sendable {
     case upgrading
     case full
     case limited(String)
+    case embedded
+    case developing
+    case developed
+    case developmentUnavailable(String)
 }
 
 enum ImageLoadingEvent: @unchecked Sendable {
     case metadata(PreviewImageGeometry)
     case representation(ImageRepresentation, status: PreviewRepresentationStatus)
+    case developmentState(PreviewRepresentationStatus)
     case failure(String)
 }
 
 struct ImageLoadingBackend: Sendable {
     var geometry: @Sendable (URL) throws -> PreviewImageGeometry
     var decode: @Sendable (URL, ImageRepresentationQuality) throws -> DecodedPreviewImage
+    var embeddedRAW: @Sendable (URL) throws -> DecodedPreviewImage?
+    var developRAW: @Sendable (URL, NSSize?) throws -> DecodedPreviewImage
+    var resourceIdentity: @Sendable (URL) -> PreviewResourceIdentity?
+
+    init(geometry: @escaping @Sendable (URL) throws -> PreviewImageGeometry,
+         decode: @escaping @Sendable (URL, ImageRepresentationQuality) throws -> DecodedPreviewImage,
+         embeddedRAW: @escaping @Sendable (URL) throws -> DecodedPreviewImage? = NativeRAWImageDecoder.embeddedPreview,
+         developRAW: @escaping @Sendable (URL, NSSize?) throws -> DecodedPreviewImage = NativeRAWImageDecoder.develop,
+         resourceIdentity: @escaping @Sendable (URL) -> PreviewResourceIdentity? = PreviewResourceIdentity.read) {
+        self.geometry = geometry
+        self.decode = decode
+        self.embeddedRAW = embeddedRAW
+        self.developRAW = developRAW
+        self.resourceIdentity = resourceIdentity
+    }
 
     static let live = ImageLoadingBackend(geometry: ImageLoader.geometry, decode: ImageLoader.decode)
 }
@@ -192,22 +239,42 @@ actor ImageLoadingCoordinator {
 
     private struct Request: Sendable {
         let id: UUID
+        let sequence: UInt64
         let url: URL
         let sink: EventSink
         let startedAt: ContinuousClock.Instant
+        let developmentTrigger: RAWDevelopmentTrigger?
+        let expectedIdentity: PreviewResourceIdentity?
+        let retainedBytes: UInt64
     }
 
     init(backend: ImageLoadingBackend = .live) { self.backend = backend }
 
     @discardableResult
     func submit(id: UUID, sequence: UInt64, url: URL, sink: @escaping EventSink) -> Bool {
+        enqueue(Request(id: id, sequence: sequence, url: url, sink: sink, startedAt: .now,
+                        developmentTrigger: nil, expectedIdentity: nil, retainedBytes: 0))
+    }
+
+    @discardableResult
+    func submitDevelopment(id: UUID, sequence: UInt64, url: URL, trigger: RAWDevelopmentTrigger,
+                           expectedIdentity: PreviewResourceIdentity?, retainedBytes: UInt64 = 0,
+                           sink: @escaping EventSink) -> Bool {
+        enqueue(Request(id: id, sequence: sequence, url: url, sink: sink, startedAt: .now,
+                        developmentTrigger: trigger, expectedIdentity: expectedIdentity,
+                        retainedBytes: retainedBytes))
+    }
+
+    private func enqueue(_ request: Request) -> Bool {
+        let id = request.id
+        let sequence = request.sequence
         guard sequence > latestSubmissionSequence else {
             logger.debug("obsolete_submission_rejected id=\(id.uuidString, privacy: .public) sequence=\(sequence, privacy: .public)")
             return false
         }
         latestSubmissionSequence = sequence
         latestRequestID = id
-        pendingRequest = Request(id: id, url: url, sink: sink, startedAt: .now)
+        pendingRequest = request
         activeDecode?.cancel()
         logger.debug("request_started id=\(id.uuidString, privacy: .public)")
         guard !isDraining else { return true }
@@ -251,17 +318,69 @@ actor ImageLoadingCoordinator {
     private func process(_ request: Request) async {
         do {
             let backend = self.backend
+            let metadataStart = ContinuousClock.now
             let metadataTask = Task.detached(priority: .userInitiated) { try backend.geometry(request.url) }
             let geometry = try await metadataTask.value
-            guard isCurrent(request.id) else { return }
+            guard isCurrent(request) else { return }
             logger.debug("metadata_ready id=\(request.id.uuidString, privacy: .public)")
+            if let raw = geometry.rawMetadata {
+                logger.info("raw_metadata_ready id=\(request.id.uuidString, privacy: .public) format=\(raw.format.rawValue, privacy: .public) developed_dimensions=\(raw.developedPixelSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unknown", privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: metadataStart), privacy: .public)")
+            }
             await request.sink(request.id, .metadata(geometry))
+
+            if let rawMetadata = geometry.rawMetadata {
+                guard request.expectedIdentity == nil || request.expectedIdentity == rawMetadata.identity,
+                      sourceIsCurrent(rawMetadata.identity, url: request.url, backend: backend), isCurrent(request) else {
+                    await request.sink(request.id, .failure("The source file changed while it was being inspected."))
+                    return
+                }
+                if let trigger = request.developmentTrigger {
+                    await developRAW(request, trigger: trigger, geometry: geometry, backend: backend)
+                    return
+                }
+                do {
+                    let embeddedStart = ContinuousClock.now
+                    let embedded = try await decode(request) {
+                        guard let image = try backend.embeddedRAW(request.url) else { throw RawEmbeddedPreviewMissing() }
+                        return image
+                    }
+                    guard isCurrent(request) else { return }
+                    guard sourceIsCurrent(rawMetadata.identity, url: request.url, backend: backend) else {
+                        await request.sink(request.id, .failure("The source file changed while it was being inspected."))
+                        return
+                    }
+                    let developedSize = rawMetadata.developedPixelSize
+                    let compatible = developedSize.map { RAWDevelopmentPolicy.geometriesAreCompatible($0, embedded.pixelSize) } ?? false
+                    let inspectionSize = compatible ? developedSize! : embedded.pixelSize
+                    let isFull = developedSize.map {
+                        embedded.pixelSize.width >= $0.width && embedded.pixelSize.height >= $0.height
+                    } ?? false
+                    let representation = ImageRepresentation(requestID: request.id, sourcePixelSize: inspectionSize,
+                                                             image: embedded, quality: isFull ? .full : .reduced,
+                                                             type: .embeddedRAW, sourceIdentity: rawMetadata.identity,
+                                                             geometryIsCompatible: compatible)
+                    logger.info("raw_embedded_ready id=\(request.id.uuidString, privacy: .public) format=\(rawMetadata.format.rawValue, privacy: .public) dimensions=\(embedded.cgImage.width)x\(embedded.cgImage.height, privacy: .public)")
+                    logger.info("raw_embedded_acquisition id=\(request.id.uuidString, privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: embeddedStart), privacy: .public)")
+                    await request.sink(request.id, .representation(representation, status: .embedded))
+                    return
+                } catch is CancellationError { return }
+                catch {
+                    guard isCurrent(request) else { return }
+                    logger.error("raw_embedded_unavailable id=\(request.id.uuidString, privacy: .public) format=\(rawMetadata.format.rawValue, privacy: .public)")
+                    await developRAW(request, trigger: .missingEmbeddedPreview, geometry: geometry, backend: backend)
+                }
+                return
+            }
+            guard request.developmentTrigger == nil else {
+                await request.sink(request.id, .failure(PreviewLoadingError.unsupported.localizedDescription))
+                return
+            }
 
             let large = max(geometry.pixelSize.width, geometry.pixelSize.height) > CGFloat(ImageLoadingPolicy.maximumInitialDimension)
             let firstQuality: ImageRepresentationQuality = large ? .reduced : .full
             do {
                 let first = try await decode(request, quality: firstQuality)
-                guard isCurrent(request.id) else { return }
+                guard isCurrent(request) else { return }
                 let representation = ImageRepresentation(requestID: request.id, sourcePixelSize: geometry.pixelSize,
                                                          image: first, quality: firstQuality)
                 if firstQuality == .full {
@@ -271,7 +390,7 @@ actor ImageLoadingCoordinator {
                 }
                 logger.info("initial_representation_ready id=\(request.id.uuidString, privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: request.startedAt), privacy: .public)")
                 await request.sink(request.id, .representation(representation, status: .upgrading))
-                guard isCurrent(request.id) else { return }
+                guard isCurrent(request) else { return }
                 let retained = first.estimatedDecodedBytes ?? 0
                 guard ImageLoadingPolicy.permitsFullResolution(sourceSize: geometry.pixelSize, retainedBytes: retained) else {
                     let reason = PreviewLoadingError.resourceLimit.localizedDescription
@@ -281,7 +400,7 @@ actor ImageLoadingCoordinator {
                 }
                 do {
                     let full = try await decode(request, quality: .full)
-                    guard isCurrent(request.id) else { return }
+                    guard isCurrent(request) else { return }
                     let actualFullBytes = full.estimatedDecodedBytes ?? UInt64.max
                     let (actualTotal, overflow) = retained.addingReportingOverflow(actualFullBytes)
                     guard !overflow, actualTotal <= ImageLoadingPolicy.aggregateRepresentationBudget,
@@ -296,18 +415,18 @@ actor ImageLoadingCoordinator {
                     await request.sink(request.id, .representation(fullRepresentation, status: .full))
                 } catch is CancellationError { return }
                 catch {
-                    guard isCurrent(request.id) else { return }
+                    guard isCurrent(request) else { return }
                     logger.error("upgrade_failed id=\(request.id.uuidString, privacy: .public)")
                     await request.sink(request.id, .representation(representation, status: .limited(error.localizedDescription)))
                 }
             } catch is CancellationError { return }
             catch {
-                guard isCurrent(request.id) else { return }
+                guard isCurrent(request) else { return }
                 if firstQuality == .reduced,
                    ImageLoadingPolicy.permitsFullResolution(sourceSize: geometry.pixelSize) {
                     do {
                         let full = try await decode(request, quality: .full)
-                        guard isCurrent(request.id) else { return }
+                        guard isCurrent(request) else { return }
                         let representation = ImageRepresentation(requestID: request.id, sourcePixelSize: geometry.pixelSize,
                                                                  image: full, quality: .full)
                         logger.info("full_representation_ready id=\(request.id.uuidString, privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: request.startedAt), privacy: .public)")
@@ -321,18 +440,22 @@ actor ImageLoadingCoordinator {
         } catch is CancellationError {
             return
         } catch {
-            guard isCurrent(request.id) else { return }
+            guard isCurrent(request) else { return }
             await request.sink(request.id, .failure(error.localizedDescription))
         }
     }
 
     private func decode(_ request: Request, quality: ImageRepresentationQuality) async throws -> DecodedPreviewImage {
-        guard isCurrent(request.id) else { throw CancellationError() }
+        let backend = self.backend
+        return try await decode(request) { try backend.decode(request.url, quality) }
+    }
+
+    private func decode(_ request: Request, operation: @escaping @Sendable () throws -> DecodedPreviewImage) async throws -> DecodedPreviewImage {
+        guard isCurrent(request) else { throw CancellationError() }
         activeDecodeCount += 1
         peakDecodeCount = max(peakDecodeCount, activeDecodeCount)
         logger.debug("decode_concurrency active=\(self.activeDecodeCount, privacy: .public) peak=\(self.peakDecodeCount, privacy: .public)")
-        let backend = self.backend
-        let task = Task.detached(priority: .userInitiated) { try backend.decode(request.url, quality) }
+        let task = Task.detached(priority: .userInitiated, operation: operation)
         activeDecode = task
         defer {
             activeDecode = nil
@@ -340,14 +463,84 @@ actor ImageLoadingCoordinator {
         }
         let result = try await task.value
         try Task.checkCancellation()
-        guard isCurrent(request.id) else { throw CancellationError() }
-        logger.debug("decode_ready id=\(request.id.uuidString, privacy: .public) quality=\(quality == .full ? "full" : "reduced", privacy: .public)")
+        guard isCurrent(request) else { throw CancellationError() }
+        logger.debug("decode_ready id=\(request.id.uuidString, privacy: .public)")
         return result
     }
 
-    private func isCurrent(_ id: UUID) -> Bool {
-        let current = latestRequestID == id
-        if !current { logger.debug("obsolete_result_rejected id=\(id.uuidString, privacy: .public)") }
+    private func developRAW(_ request: Request, trigger: RAWDevelopmentTrigger,
+                            geometry: PreviewImageGeometry, backend: ImageLoadingBackend) async {
+        guard let metadata = geometry.rawMetadata, isCurrent(request),
+              sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else { return }
+        guard request.retainedBytes < ImageLoadingPolicy.aggregateRepresentationBudget else {
+            let reason = PreviewLoadingError.resourceLimit.localizedDescription
+            if trigger == .missingEmbeddedPreview {
+                await request.sink(request.id, .failure(reason))
+            } else {
+                await request.sink(request.id, .developmentState(.developmentUnavailable(reason)))
+            }
+            return
+        }
+        guard metadata.developedPixelSize.map({ ImageLoadingPolicy.permitsFullResolution(sourceSize: $0,
+                                                                                         retainedBytes: request.retainedBytes) }) ?? true else {
+            if trigger == .missingEmbeddedPreview {
+                await request.sink(request.id, .failure(PreviewLoadingError.resourceLimit.localizedDescription))
+            } else {
+                await request.sink(request.id, .developmentState(.developmentUnavailable(PreviewLoadingError.resourceLimit.localizedDescription)))
+            }
+            return
+        }
+        await request.sink(request.id, .developmentState(.developing))
+        let start = ContinuousClock.now
+        do {
+            let image = try await decode(request) { try backend.developRAW(request.url, metadata.developedPixelSize) }
+            guard isCurrent(request) else { return }
+            guard sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else {
+                if trigger == .missingEmbeddedPreview {
+                    await request.sink(request.id, .failure("The source file changed while it was being inspected."))
+                } else {
+                    await request.sink(request.id, .developmentState(.developmentUnavailable("The source file changed while it was being inspected.")))
+                }
+                return
+            }
+            let allocation = image.estimatedDecodedBytes ?? UInt64.max
+            guard ImageLoadingPolicy.permitsRepresentation(image, retainedBytes: request.retainedBytes) else {
+                throw PreviewLoadingError.resourceLimit
+            }
+            let compatible = metadata.developedPixelSize.map { RAWDevelopmentPolicy.geometriesAreCompatible($0, image.pixelSize) } ?? false
+            let sourceSize = compatible ? metadata.developedPixelSize! : image.pixelSize
+            let representation = ImageRepresentation(requestID: request.id, sourcePixelSize: sourceSize,
+                                                     image: image, quality: .full, type: .developedRAW,
+                                                     sourceIdentity: metadata.identity,
+                                                     geometryIsCompatible: compatible)
+            logger.info("raw_development_ready id=\(request.id.uuidString, privacy: .public) format=\(metadata.format.rawValue, privacy: .public) trigger=\(trigger.rawValue, privacy: .public) dimensions=\(image.cgImage.width)x\(image.cgImage.height, privacy: .public) allocation_bytes=\(allocation, privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: start), privacy: .public) geometry_compatible=\(compatible)")
+            await request.sink(request.id, .representation(representation, status: .developed))
+        } catch is CancellationError {
+            logger.info("raw_development_cancelled id=\(request.id.uuidString, privacy: .public) trigger=\(trigger.rawValue, privacy: .public)")
+        } catch {
+            guard isCurrent(request) else { return }
+            guard sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else {
+                await request.sink(request.id, .failure("The source file changed while it was being inspected."))
+                return
+            }
+            let outcome = (error as? PreviewLoadingError) == .resourceLimit ? "resource_limit" : "failed"
+            logger.error("raw_development_failed id=\(request.id.uuidString, privacy: .public) trigger=\(trigger.rawValue, privacy: .public) outcome=\(outcome, privacy: .public)")
+            if trigger == .missingEmbeddedPreview {
+                await request.sink(request.id, .failure(error.localizedDescription))
+            } else {
+                await request.sink(request.id, .developmentState(.developmentUnavailable(error.localizedDescription)))
+            }
+        }
+    }
+
+    private func sourceIsCurrent(_ identity: PreviewResourceIdentity?, url: URL, backend: ImageLoadingBackend) -> Bool {
+        guard let identity else { return true }
+        return backend.resourceIdentity(url) == identity
+    }
+
+    private func isCurrent(_ request: Request) -> Bool {
+        let current = latestRequestID == request.id && latestSubmissionSequence == request.sequence
+        if !current { logger.debug("obsolete_result_rejected id=\(request.id.uuidString, privacy: .public) sequence=\(request.sequence, privacy: .public)") }
         return current
     }
 
