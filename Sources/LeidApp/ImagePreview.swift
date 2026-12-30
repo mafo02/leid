@@ -427,6 +427,7 @@ final class ImagePreviewContentController: NSViewController {
     var currentQualityStatus: PreviewRepresentationStatus? { qualityStatus }
     var currentDocumentFrame: NSRect { documentView.frame }
     var currentDisplayedImageFrame: NSRect { imageView.frame }
+    var isPreviewImageVisible: Bool { image != nil && !imageView.isHidden }
     var isFitMode: Bool { inspection.mode != .manual }
     var inspectionSnapshot: WindowedInspectionSnapshot { WindowedInspectionSnapshot(mode: inspection.mode, magnification: inspection.magnification) }
     var currentSourceAnchorAtViewportCenter: NSPoint? { sourceAnchorAtViewportCenter() }
@@ -615,12 +616,23 @@ final class ImagePreviewContentController: NSViewController {
 
     func backingScaleDidChange() { viewportChanged() }
 
+    func fullscreenPresentationWillBegin() {
+        imageView.isHidden = true
+    }
+
+    func fullscreenPresentationDidCancel() {
+        imageView.isHidden = false
+    }
+
     func fullscreenPresentationDidChange() {
-        guard image != nil, let sourcePixelSize else { return }
         let shouldCentreImage = inspection.mode != .manual
         view.layoutSubtreeIfNeeded()
         scrollView.layoutSubtreeIfNeeded()
         scrollView.contentView.layoutSubtreeIfNeeded()
+        guard image != nil, let sourcePixelSize else {
+            imageView.isHidden = false
+            return
+        }
         inspection.viewportChanged(image: sourcePixelSize,
                                    viewport: scrollView.contentView.frame.size,
                                    backingScale: windowScale)
@@ -631,6 +643,7 @@ final class ImagePreviewContentController: NSViewController {
         } else {
             applyMagnification(anchor: nil)
         }
+        imageView.isHidden = false
     }
 
     func userInitiatedWindowResize(preservingSourceAnchor: NSPoint? = nil) {
@@ -1302,13 +1315,15 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         fullscreenState.willEnter()
         initialSizing.invalidate()
         windowedInspection = contentController.inspectionSnapshot
+        contentController.fullscreenPresentationWillBegin()
         contentController.activateFullscreenFit()
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         fullscreenState.didEnter()
         DispatchQueue.main.async { [weak self] in
-            self?.contentController.fullscreenPresentationDidChange()
+            guard let self, self.fullscreenState.phase == .fullscreen else { return }
+            self.contentController.fullscreenPresentationDidChange()
         }
         if fullscreenState.dismissalPending { panel.toggleFullScreen(nil) }
     }
@@ -1317,6 +1332,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         liveResizeStartSize = nil
         liveResizeStartAnchor = nil
         fullscreenState.willExit()
+        contentController.fullscreenPresentationDidCancel()
         fullscreenInspection = contentController.inspectionSnapshot
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
     }
@@ -1332,6 +1348,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        contentController.fullscreenPresentationDidCancel()
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
         windowedInspection = nil
         fullscreenInspection = nil

@@ -935,6 +935,8 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     panel.makeKeyAndOrderFront(nil)
     panel.contentView?.layoutSubtreeIfNeeded()
     controller.show(image: image)
+    controller.fullscreenPresentationWillBegin()
+    #expect(!controller.isPreviewImageVisible)
     controller.activateFullscreenFit()
     let smallViewportMagnification = controller.currentMagnification
 
@@ -953,6 +955,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(abs(controller.currentMagnification - fullscreenFit) < 0.0001)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) < 0.001)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) < 0.001)
+    #expect(controller.isPreviewImageVisible)
 
     #expect(controller.handle(keyCode: 18, command: true))
     let manualMagnification = controller.currentMagnification
@@ -960,6 +963,10 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     controller.fullscreenPresentationDidChange()
     #expect(controller.inspectionSnapshot.mode == .manual)
     #expect(controller.currentMagnification == manualMagnification)
+    controller.fullscreenPresentationWillBegin()
+    #expect(!controller.isPreviewImageVisible)
+    controller.fullscreenPresentationDidCancel()
+    #expect(controller.isPreviewImageVisible)
 }
 
 @Test @MainActor func fitNaturalFitDoubleClickAndResizeUseSourceGeometryDuringProgressiveLoading() throws {
