@@ -276,6 +276,40 @@ Resource efficiency matters, including:
 Specific performance budgets will be established when
 relevant functionality is implemented.
 
+### 4.10 Resource-oriented interaction
+
+Leið capabilities should operate on resources such as
+files, directories, applications and collections. An
+interaction context may provide a resource and useful
+navigation or selection context, but it does not own the
+resource itself. Capabilities should retain the resource
+context they need when an originating browser or launcher
+context changes.
+
+### 4.11 Independent session lifecycles
+
+Inspection, playback and other resource interactions may
+outlive the browser action that started them. Their
+lifecycle should depend on their active resource and user
+intent rather than incidental changes to the originating
+view. Sessions should remain understandable and bounded;
+this principle does not imply a general session framework.
+
+### 4.12 Contextual actions
+
+Actions should be available near the resource or selection
+they apply to, while remaining discoverable through native
+menus and keyboard interaction. Context should inform an
+action without requiring a global action registry or
+command-palette architecture.
+
+### 4.13 Composable operations
+
+Operations should be small enough to combine into useful
+workflows and should preserve clear inputs, outputs and
+effects. Shared composition should emerge from implemented
+use cases rather than a speculative component framework.
+
 ## 5. Initial technology direction
 
 - Swift.

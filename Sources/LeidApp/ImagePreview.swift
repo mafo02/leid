@@ -1,6 +1,5 @@
 import AppKit
-import ImageIO
-import UniformTypeIdentifiers
+import OSLog
 
 enum ImagePreviewEligibility {
     static func selectedImage(in urls: Set<URL>, fileManager: FileManager = .default) -> URL? {
@@ -23,9 +22,17 @@ enum ImagePreviewEligibility {
 enum PreviewImageNavigationDirection: Equatable { case previous, next }
 
 enum PreviewImageNavigation {
+    static func imageURLs(in items: [FileItem]) -> [URL] {
+        items.filter { !$0.isBrowsableDirectory && ImagePreviewEligibility.supportsImageExtension($0.url) }.map(\.url)
+    }
+
     static func adjacentImage(in items: [FileItem], currentURL: URL,
                               direction: PreviewImageNavigationDirection) -> URL? {
-        let images = items.filter { !$0.isBrowsableDirectory && ImagePreviewEligibility.supportsImageExtension($0.url) }.map(\.url)
+        adjacentImage(in: imageURLs(in: items), currentURL: currentURL, direction: direction)
+    }
+
+    static func adjacentImage(in images: [URL], currentURL: URL,
+                              direction: PreviewImageNavigationDirection) -> URL? {
         guard let index = images.firstIndex(where: { sameFileLocation($0, currentURL) }) else { return nil }
         let destination = index + (direction == .next ? 1 : -1)
         guard images.indices.contains(destination) else { return nil }
@@ -43,96 +50,6 @@ enum PreviewMagnificationShortcut: Equatable {
         if producedCharacters.contains("ä") { return .zoomOut }
         return nil
     }
-}
-
-enum PreviewLoadingError: LocalizedError {
-    case missing
-    case unreadable
-    case unsupported
-    case decodingFailed
-
-    var errorDescription: String? {
-        switch self {
-        case .missing: "The image is no longer available."
-        case .unreadable: "The image could not be read."
-        case .unsupported: "This file does not contain a supported JPEG or PNG image."
-        case .decodingFailed: "The image could not be decoded."
-        }
-    }
-}
-
-enum ImageLoader {
-    static let maximumDecodedBytes: UInt64 = 512 * 1024 * 1024
-
-    static func geometry(_ url: URL) throws -> PreviewImageGeometry {
-        try Task.checkCancellation()
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { throw PreviewLoadingError.missing }
-        guard !isDirectory.boolValue, FileManager.default.isReadableFile(atPath: url.path) else { throw PreviewLoadingError.unreadable }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let type = CGImageSourceGetType(source), let imageType = UTType(type as String),
-              imageType.conforms(to: .jpeg) || imageType.conforms(to: .png),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-              width.doubleValue > 0, height.doubleValue > 0 else { throw PreviewLoadingError.unsupported }
-        try Task.checkCancellation()
-        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        let swapsAxes = (5...8).contains(orientation)
-        let dimensions = NSSize(width: width.doubleValue, height: height.doubleValue)
-        return PreviewImageGeometry(pixelSize: swapsAxes ? NSSize(width: dimensions.height, height: dimensions.width) : dimensions)
-    }
-
-    static func load(_ url: URL) throws -> DecodedPreviewImage {
-        try Task.checkCancellation()
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            throw PreviewLoadingError.missing
-        }
-        guard !isDirectory.boolValue else { throw PreviewLoadingError.unsupported }
-        guard FileManager.default.isReadableFile(atPath: url.path) else { throw PreviewLoadingError.unreadable }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            throw PreviewLoadingError.unreadable
-        }
-        try Task.checkCancellation()
-        guard let typeIdentifier = CGImageSourceGetType(source), let imageType = UTType(typeIdentifier as String),
-              imageType.conforms(to: .jpeg) || imageType.conforms(to: .png) else {
-            throw PreviewLoadingError.unsupported
-        }
-        guard CGImageSourceGetCount(source) > 0 else { throw PreviewLoadingError.decodingFailed }
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-              width.uint64Value > 0, height.uint64Value > 0 else {
-            throw PreviewLoadingError.decodingFailed
-        }
-        guard isSafeDimensions(width: width.uint64Value, height: height.uint64Value),
-              width.uint64Value <= UInt64(Int.max), height.uint64Value <= UInt64(Int.max) else {
-            throw PreviewLoadingError.decodingFailed
-        }
-        let options: CFDictionary = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(width.intValue, height.intValue),
-            kCGImageSourceShouldCacheImmediately: true
-        ] as CFDictionary
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
-            throw PreviewLoadingError.decodingFailed
-        }
-        try Task.checkCancellation()
-        return DecodedPreviewImage(cgImage: image)
-    }
-
-    static func isSafeDimensions(width: UInt64, height: UInt64) -> Bool {
-        guard width > 0, height > 0 else { return false }
-        let (pixelCount, pixelOverflow) = width.multipliedReportingOverflow(by: height)
-        let (estimatedBytes, byteOverflow) = pixelCount.multipliedReportingOverflow(by: 4)
-        return !pixelOverflow && !byteOverflow && estimatedBytes <= maximumDecodedBytes
-    }
-}
-
-struct PreviewImageGeometry: Equatable, Sendable {
-    let pixelSize: NSSize
 }
 
 struct PreviewInitialSizingState: Equatable {
@@ -222,12 +139,6 @@ enum PreviewAdaptiveSizing {
     }
 }
 
-struct DecodedPreviewImage: @unchecked Sendable {
-    let cgImage: CGImage
-    var pixelSize: NSSize { NSSize(width: cgImage.width, height: cgImage.height) }
-    var aspectRatio: CGFloat { CGFloat(cgImage.width) / CGFloat(cgImage.height) }
-}
-
 enum ImageInspectionMode: Equatable { case naturalFit, fit, manual }
 
 struct ImageInspectionState: Equatable {
@@ -285,6 +196,13 @@ struct ImageInspectionState: Equatable {
             return
         }
         naturalFit(image: image, viewport: viewport, backingScale: backingScale)
+    }
+
+    mutating func select(_ mode: ImageInspectionMode, magnification: CGFloat? = nil) {
+        self.mode = mode
+        if mode == .manual, let magnification, magnification.isFinite, magnification > 0 {
+            self.magnification = min(Self.maximumMagnification, max(effectiveMinimum, magnification))
+        }
     }
 
     func presentationSize(image: NSSize, backingScale: CGFloat) -> NSSize {
@@ -371,9 +289,11 @@ struct PreviewStateMachine: Equatable {
 
     @discardableResult
     mutating func showImage(for id: UUID) -> Bool {
-        guard presentation == .loading(id) else { return false }
-        presentation = .image(id)
-        return true
+        if presentation == .loading(id) {
+            presentation = .image(id)
+            return true
+        }
+        return presentation == .image(id)
     }
 
     @discardableResult
@@ -386,6 +306,13 @@ struct PreviewStateMachine: Equatable {
     mutating func dismiss() {
         presentation = .closed
     }
+}
+
+struct PreviewAttachmentState: Equatable {
+    private(set) var isAttached = true
+
+    mutating func detach() { isAttached = false }
+    mutating func establishBrowserContext() { isAttached = true }
 }
 
 @MainActor
@@ -402,25 +329,32 @@ final class ImagePreviewContentController: NSViewController {
     private let oneToOneButton = NSButton()
     private let naturalFitButton = NSButton()
     private var image: DecodedPreviewImage?
+    private var sourcePixelSize: NSSize?
+    private var imageRequestID: UUID?
+    private var representationQuality: ImageRepresentationQuality?
+    private var qualityStatus: PreviewRepresentationStatus?
     private var inspection = ImageInspectionState()
     private var isApplyingMagnification = false
     var onDismiss: (() -> Void)?
     var viewportSize: NSSize { scrollView.contentView.frame.size }
     var currentMagnification: CGFloat { inspection.magnification }
+    var currentSourcePixelSize: NSSize? { sourcePixelSize }
     var isFitMode: Bool { inspection.mode != .manual }
     var inspectionSnapshot: WindowedInspectionSnapshot { WindowedInspectionSnapshot(mode: inspection.mode, magnification: inspection.magnification) }
 
     func activateNaturalFit() {
-        guard let image else { return }
-        inspection.naturalFit(image: image.pixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
+        inspection.select(.naturalFit)
+        guard let sourcePixelSize else { updateControls(); return }
+        inspection.naturalFit(image: sourcePixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
         applyMagnification(anchor: nil)
     }
 
     func restoreInspection(_ snapshot: WindowedInspectionSnapshot) {
-        guard let image else { return }
+        inspection.select(snapshot.mode, magnification: snapshot.magnification)
+        guard let sourcePixelSize else { updateControls(); return }
         switch snapshot.mode {
-        case .naturalFit: inspection.naturalFit(image: image.pixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
-        case .fit: inspection.fit(image: image.pixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
+        case .naturalFit: inspection.naturalFit(image: sourcePixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
+        case .fit: inspection.fit(image: sourcePixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
         case .manual: inspection.setManual(snapshot.magnification)
         }
         applyMagnification(anchor: nil)
@@ -498,6 +432,10 @@ final class ImagePreviewContentController: NSViewController {
 
     func showLoading(preservingInspection: Bool = false) {
         image = nil
+        sourcePixelSize = nil
+        imageRequestID = nil
+        representationQuality = nil
+        qualityStatus = nil
         imageView.image = nil
         imageView.frame = .zero
         if !preservingInspection {
@@ -510,25 +448,49 @@ final class ImagePreviewContentController: NSViewController {
         spinner.startAnimation(nil)
     }
 
-    func show(image: DecodedPreviewImage, preservingInspection: Bool = false) {
-        self.image = image
+    func show(representation: ImageRepresentation, status: PreviewRepresentationStatus,
+              preservingInspection: Bool = false) {
+        if imageRequestID == representation.requestID, let representationQuality,
+           representation.quality < representationQuality { return }
+        let isQualityReplacement = imageRequestID == representation.requestID && image != nil
+        let stableAnchor = isQualityReplacement ? sourceAnchorAtViewportCenter() : nil
+        imageRequestID = representation.requestID
+        representationQuality = representation.quality
+        qualityStatus = status
+        image = representation.image
+        sourcePixelSize = representation.sourcePixelSize
         spinner.stopAnimation(nil)
         messageLabel.isHidden = true
-        imageView.image = NSImage(cgImage: image.cgImage, size: NSSize(width: image.cgImage.width, height: image.cgImage.height))
+        imageView.image = NSImage(cgImage: representation.image.cgImage,
+                                  size: NSSize(width: representation.sourcePixelSize.width,
+                                               height: representation.sourcePixelSize.height))
         if !preservingInspection { inspection = ImageInspectionState() }
-        inspection.imageDidLoad(image: image.pixelSize, viewport: scrollView.contentView.frame.size,
+        inspection.imageDidLoad(image: representation.sourcePixelSize, viewport: scrollView.contentView.frame.size,
                                 backingScale: windowScale,
                                 preservingManualMagnification: preservingInspection)
         lastViewportSize = scrollView.contentView.frame.size
         lastBackingScale = windowScale
         updateDocumentSize()
-        applyMagnification(anchor: nil)
+        applyMagnification(anchor: stableAnchor.map {
+            let documentPoint = PreviewViewportGeometry.documentPoint(for: $0, imageFrame: imageView.frame)
+            return scrollView.contentView.convert(documentPoint, from: documentView)
+        })
         setControlsEnabled(true)
         updateControls()
     }
 
+    func show(image: DecodedPreviewImage, preservingInspection: Bool = false) {
+        show(representation: ImageRepresentation(requestID: imageRequestID ?? UUID(), sourcePixelSize: image.pixelSize,
+                                                 image: image, quality: .full),
+             status: .full, preservingInspection: preservingInspection)
+    }
+
     func show(error: Error) {
         self.image = nil
+        sourcePixelSize = nil
+        imageRequestID = nil
+        representationQuality = nil
+        qualityStatus = nil
         imageView.image = nil
         setControlsEnabled(false)
         spinner.stopAnimation(nil)
@@ -539,6 +501,10 @@ final class ImagePreviewContentController: NSViewController {
     func clear() {
         spinner.stopAnimation(nil)
         image = nil
+        sourcePixelSize = nil
+        imageRequestID = nil
+        representationQuality = nil
+        qualityStatus = nil
         imageView.image = nil
         imageView.frame = .zero
         inspection = ImageInspectionState()
@@ -572,10 +538,10 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     private func updateDocumentSize() {
-        guard let image else { return }
+        guard image != nil, let sourcePixelSize else { return }
         let scale = ImageInspectionState.validScale(windowScale)
-        let imageSize = NSSize(width: image.pixelSize.width / scale, height: image.pixelSize.height / scale)
-        let documentSize = inspection.documentSize(image: image.pixelSize,
+        let imageSize = NSSize(width: sourcePixelSize.width / scale, height: sourcePixelSize.height / scale)
+        let documentSize = inspection.documentSize(image: sourcePixelSize,
                                                    viewport: scrollView.contentView.frame.size,
                                                    backingScale: windowScale)
         documentView.frame = NSRect(origin: .zero, size: documentSize)
@@ -585,7 +551,7 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     private func applyMagnification(anchor: NSPoint?) {
-        guard image != nil else { return }
+        guard image != nil, sourcePixelSize != nil else { return }
         guard !isApplyingMagnification else { return }
         isApplyingMagnification = true
         defer { isApplyingMagnification = false }
@@ -604,16 +570,22 @@ final class ImagePreviewContentController: NSViewController {
 
     private func updateControls() {
         let percent = Int((inspection.magnification * 100).rounded())
+        let qualitySuffix: String
+        switch qualityStatus {
+        case .upgrading: qualitySuffix = " · Loading full quality"
+        case .limited: qualitySuffix = " · Reduced quality"
+        case .full, .none: qualitySuffix = ""
+        }
         switch inspection.mode {
-        case .naturalFit: zoomLabel.stringValue = "Natural · \(percent)%"
-        case .fit: zoomLabel.stringValue = "Fit · \(percent)%"
-        case .manual: zoomLabel.stringValue = "\(percent)%"
+        case .naturalFit: zoomLabel.stringValue = "Natural · \(percent)%\(qualitySuffix)"
+        case .fit: zoomLabel.stringValue = "Fit · \(percent)%\(qualitySuffix)"
+        case .manual: zoomLabel.stringValue = "\(percent)%\(qualitySuffix)"
         }
         zoomOutButton.isEnabled = image != nil && inspection.magnification > inspection.effectiveMinimum
-        zoomInButton.isEnabled = image != nil && inspection.magnification < ImageInspectionState.maximumMagnification
-        fitButton.isEnabled = image != nil
-        naturalFitButton.isEnabled = image != nil
-        oneToOneButton.isEnabled = image != nil
+        zoomInButton.isEnabled = sourcePixelSize != nil && inspection.magnification < ImageInspectionState.maximumMagnification
+        fitButton.isEnabled = sourcePixelSize != nil
+        naturalFitButton.isEnabled = sourcePixelSize != nil
+        oneToOneButton.isEnabled = sourcePixelSize != nil
     }
 
     @objc private func zoomIn() { zoom(by: ImageInspectionState.zoomStep, anchor: viewportCenter) }
@@ -638,6 +610,12 @@ final class ImagePreviewContentController: NSViewController {
         guard image != nil else { return }
         inspection.zoom(by: factor)
         applyMagnification(anchor: anchor)
+    }
+
+    private func sourceAnchorAtViewportCenter() -> NSPoint? {
+        guard sourcePixelSize != nil else { return nil }
+        let point = documentView.convert(viewportCenter, from: scrollView.contentView)
+        return PreviewViewportGeometry.sourceAnchor(pointInDocument: point, imageFrame: imageView.frame)
     }
 
     private func nativeMagnificationChanged(_ value: CGFloat, anchor: NSPoint) {
@@ -888,21 +866,23 @@ final class ImagePreviewPanel: NSPanel {
 
 @MainActor
 final class ImagePreviewController: NSObject, NSWindowDelegate {
+    private let logger = Logger(subsystem: "com.mafo02.leid", category: "ImagePreview")
     private weak var owner: BrowserViewController?
+    private let coordinator: ImageLoadingCoordinator
     private let panel: ImagePreviewPanel
     private let contentController = ImagePreviewContentController()
     private var state = PreviewStateMachine()
     private var currentURL: URL?
-    private var loadingTask: Task<Void, Never>?
     private var initialSizing = PreviewInitialSizingState()
     private var isApplyingInitialFrame = false
     private var windowedInspection: WindowedInspectionSnapshot?
-    private var pendingNavigationInspection: (requestID: UUID, snapshot: WindowedInspectionSnapshot)?
-    private var dismissAfterFullscreenExit = false
     private var fullscreenState = PreviewFullscreenState()
+    private var attachment = PreviewAttachmentState()
+    var isAttachedToBrowser: Bool { attachment.isAttached }
 
-    init(owner: BrowserViewController) {
+    init(owner: BrowserViewController, coordinator: ImageLoadingCoordinator = .shared) {
         self.owner = owner
+        self.coordinator = coordinator
         panel = ImagePreviewPanel(
             contentRect: NSRect(origin: .zero, size: NSSize(width: 320, height: 240)),
             styleMask: [.titled, .closable, .resizable],
@@ -927,13 +907,12 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     func present(url: URL, preservingInspection: Bool = false) {
         let isNewPreviewSession = state.presentation == .closed
+        attachment.establishBrowserContext()
         let effectivePreservation = preservingInspection ||
             (!isNewPreviewSession && contentController.inspectionSnapshot.mode == .manual)
-        let carriedInspection = effectivePreservation && contentController.inspectionSnapshot.mode == .manual
-            ? contentController.inspectionSnapshot : nil
-        loadingTask?.cancel()
+        let previousRequestID = state.activeRequestID
         let requestID = state.begin()
-        pendingNavigationInspection = carriedInspection.map { (requestID, $0) }
+        if let previousRequestID { Task { await coordinator.cancel(id: previousRequestID) } }
         currentURL = url
         if isNewPreviewSession {
             initialSizing.begin(requestID: requestID)
@@ -944,73 +923,64 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         contentController.showLoading(preservingInspection: effectivePreservation)
         if isNewPreviewSession { sizeAndCenterPanelForNewSession() }
         panel.makeKeyAndOrderFront(nil)
+        Task { [weak self, coordinator] in
+            await coordinator.submit(id: requestID, url: url) { [weak self] resultID, event in
+                self?.receive(event, requestID: resultID)
+            }
+        }
+    }
 
-        loadingTask = Task { [weak self] in
-            let metadataWork = Task.detached(priority: .userInitiated) { try ImageLoader.geometry(url) }
-            let work = Task.detached(priority: .userInitiated) {
-                try ImageLoader.load(url)
+    func detachFromBrowser() {
+        attachment.detach()
+        initialSizing.invalidate()
+    }
+
+    private func receive(_ event: ImageLoadingEvent, requestID: UUID) {
+        guard state.activeRequestID == requestID else { return }
+        switch event {
+        case .metadata(let geometry):
+            applyAdaptiveSizing(geometry, requestID: requestID)
+        case .representation(let representation, let status):
+            guard state.showImage(for: requestID) else { return }
+            if representation.quality == .reduced || representation.quality == .full {
+                contentController.show(representation: representation, status: status,
+                                       preservingInspection: true)
+                logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality == .full ? "full" : "reduced", privacy: .public)")
             }
-            let metadata = await withTaskCancellationHandler {
-                await metadataWork.result
-            } onCancel: {
-                metadataWork.cancel()
-                work.cancel()
-            }
-            guard let self, self.state.activeRequestID == requestID else { return }
-            if case .success(let geometry) = metadata {
-                self.applyAdaptiveSizing(geometry, requestID: requestID)
-            }
-            let result = await withTaskCancellationHandler {
-                await work.result
-            } onCancel: {
-                work.cancel()
-            }
-            guard self.state.activeRequestID == requestID else { return }
-            switch result {
-            case .success(let image):
-                if self.state.showImage(for: requestID) {
-                    if self.currentURL == url { self.owner?.previewDidNavigate(to: url) }
-                    self.contentController.show(image: image, preservingInspection: effectivePreservation)
-                    if let pending = self.pendingNavigationInspection, pending.requestID == requestID {
-                        self.contentController.restoreInspection(pending.snapshot)
-                        self.pendingNavigationInspection = nil
-                    }
-                }
-            case .failure(let error):
-                guard !(error is CancellationError), self.state.showError(for: requestID) else { return }
-                if self.pendingNavigationInspection?.requestID == requestID { self.pendingNavigationInspection = nil }
-                self.contentController.show(error: error)
-            }
-            self.loadingTask = nil
+        case .failure(let message):
+            guard state.showError(for: requestID) else { return }
+            logger.error("initial_representation_failed id=\(requestID.uuidString, privacy: .public)")
+            contentController.show(error: NSError(domain: "Leid.ImagePreview", code: 1,
+                                                  userInfo: [NSLocalizedDescriptionKey: message]))
         }
     }
 
     func dismiss() {
         guard state.presentation != .closed else { return }
+        let requestID = state.activeRequestID
         state.dismiss()
         initialSizing.invalidate()
-        loadingTask?.cancel()
-        loadingTask = nil
+        if let requestID { Task { await coordinator.cancel(id: requestID) } }
         currentURL = nil
-        pendingNavigationInspection = nil
         contentController.clear()
         panel.close()
     }
 
     func windowWillClose(_ notification: Notification) {
+        let requestID = state.activeRequestID
         state.dismiss()
         initialSizing.invalidate()
-        loadingTask?.cancel()
-        loadingTask = nil
+        if let requestID { Task { await coordinator.cancel(id: requestID) } }
         currentURL = nil
-        pendingNavigationInspection = nil
         contentController.clear()
         owner?.previewDidDismiss(self)
     }
 
     private func navigateImage(_ direction: PreviewImageNavigationDirection) {
-        guard let currentURL, let nextURL = owner?.adjacentPreviewImage(to: currentURL, direction: direction) else { return }
+        guard isAttachedToBrowser, let currentURL,
+              let nextURL = owner?.adjacentPreviewImage(to: currentURL, direction: direction) else { return }
         owner?.previewDidNavigate(to: nextURL)
+        attachment.establishBrowserContext()
         present(url: nextURL, preservingInspection: true)
     }
 
@@ -1065,19 +1035,23 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         if fullscreenState.dismissalPending { panel.toggleFullScreen(nil) }
     }
 
-    func windowWillExitFullScreen(_ notification: Notification) { fullscreenState.willExit() }
+    func windowWillExitFullScreen(_ notification: Notification) {
+        fullscreenState.willExit()
+        if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
+    }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
         windowedInspection = nil
         if fullscreenState.didExit() { dismiss() }
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
         windowedInspection = nil
         if fullscreenState.didExit() { dismiss() }
     }
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        contentController.activateNaturalFit()
         if fullscreenState.exitFailed() { dismiss() }
     }
 

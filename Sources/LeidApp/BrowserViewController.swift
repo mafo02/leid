@@ -9,6 +9,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private let sortPreferenceStore = SortPreferenceStore()
     private var sortState: BrowserSortState
     private var items: [FileItem] = []
+    private var previewImageURLs: [URL] = []
     private var selectedURLs: Set<URL> { browserState.selectedURLs }
     private var showsHiddenItems: Bool { browserState.showsHiddenItems }
     private var statusMessage: String?
@@ -382,10 +383,14 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
             guard let self else { return }
             switch result {
             case .success(let snapshot):
+                let previousDirectory = self.history.current
                 guard self.browserState.commit(snapshot, for: request.id) else { return }
+                if !sameFileLocation(previousDirectory, self.history.current) {
+                    self.imagePreviewController?.detachFromBrowser()
+                }
                 self.updateSortedItems()
                 if request.selectsFirstItem,
-                   let first = BrowserSelection.firstVisibleURL(in: snapshot.items, sortedBy: self.sortState) {
+                   let first = self.items.first?.url {
                     self.browserState.updateSelection([first])
                 }
                 self.spinner.stopAnimation(nil)
@@ -427,6 +432,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private func updateSortedItems() {
         items = sortState.sorted(browserState.snapshot?.items ?? [])
+        previewImageURLs = PreviewImageNavigation.imageURLs(in: items)
     }
 
     func previewSelectedImage() {
@@ -439,13 +445,17 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     func adjacentPreviewImage(to url: URL, direction: PreviewImageNavigationDirection) -> URL? {
-        PreviewImageNavigation.adjacentImage(in: items, currentURL: url, direction: direction)
+        PreviewImageNavigation.adjacentImage(in: previewImageURLs, currentURL: url, direction: direction)
     }
 
     func previewDidNavigate(to url: URL) {
+        guard let imagePreviewController, imagePreviewController.isAttachedToBrowser else { return }
         guard items.contains(where: { sameFileLocation($0.url, url) }) else { return }
         browserState.updateSelection([url])
         reloadAndRestoreSelection()
+        if let row = items.firstIndex(where: { sameFileLocation($0.url, url) }) {
+            tableView.scrollRowToVisible(row)
+        }
         updateStatus()
     }
 

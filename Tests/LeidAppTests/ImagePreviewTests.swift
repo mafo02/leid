@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import Dispatch
 import Testing
 import UniformTypeIdentifiers
 @testable import LeidApp
@@ -123,6 +124,95 @@ import UniformTypeIdentifiers
     }
 }
 
+@Test func progressiveRepresentationsKeepSourceGeometryAndAvoidUpscaling() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let large = root.appendingPathComponent("large.png")
+    let small = root.appendingPathComponent("small.png")
+    try makePreviewImage(at: large, type: .png, width: 3000, height: 1500)
+    try makePreviewImage(at: small, type: .png, width: 900, height: 450)
+
+    let sourceGeometry = try await Task.detached { try ImageLoader.geometry(large) }.value
+    let reduced = try await Task.detached { try ImageLoader.decode(large, quality: .reduced) }.value
+    let full = try await Task.detached { try ImageLoader.decode(large, quality: .full) }.value
+    let smallReduced = try await Task.detached { try ImageLoader.decode(small, quality: .reduced) }.value
+
+    #expect(sourceGeometry.pixelSize == NSSize(width: 3000, height: 1500))
+    #expect(max(reduced.cgImage.width, reduced.cgImage.height) <= ImageLoadingPolicy.maximumInitialDimension)
+    #expect(full.pixelSize == sourceGeometry.pixelSize)
+    #expect(smallReduced.pixelSize == NSSize(width: 900, height: 450))
+    var inspection = ImageInspectionState()
+    inspection.fit(image: sourceGeometry.pixelSize, viewport: NSSize(width: 900, height: 600), backingScale: 2)
+    let beforeUpgrade = inspection.magnification
+    inspection.imageDidLoad(image: sourceGeometry.pixelSize, viewport: NSSize(width: 900, height: 600),
+                            backingScale: 2, preservingManualMagnification: true)
+    #expect(inspection.magnification == beforeUpgrade)
+}
+
+@Test func imageMemoryEstimatesAreOverflowSafeAndRespectAggregateBudget() {
+    #expect(ImageLoadingPolicy.estimatedBytes(width: 0, height: 10) == nil)
+    #expect(ImageLoadingPolicy.estimatedBytes(width: UInt64.max, height: 2) == nil)
+    #expect(ImageLoadingPolicy.estimatedBytes(width: 10_000, height: 10_000) == 400_000_000)
+    #expect(ImageLoadingPolicy.permitsFullResolution(sourceSize: NSSize(width: 10_000, height: 10_000), retainedBytes: 16_000_000))
+    #expect(!ImageLoadingPolicy.permitsFullResolution(sourceSize: NSSize(width: 11_000, height: 11_000), retainedBytes: 60_000_000))
+    #expect(!ImageLoadingPolicy.permitsFullResolution(sourceSize: NSSize(width: 20_000, height: 20_000)))
+}
+
+@Test func representativeLargeImageProgressiveDecodeMeasurements() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("representative-6000x4000.jpg")
+    try makePreviewImage(at: url, type: .jpeg, width: 6000, height: 4000)
+    let clock = ContinuousClock()
+    let initialStart = clock.now
+    let initial = try await Task.detached { try ImageLoader.decode(url, quality: .reduced) }.value
+    let initialMilliseconds = elapsedMilliseconds(from: initialStart, to: clock.now)
+    let fullStart = clock.now
+    let full = try await Task.detached { try ImageLoader.decode(url, quality: .full) }.value
+    let fullMilliseconds = elapsedMilliseconds(from: fullStart, to: clock.now)
+    let initialBytes = initial.estimatedDecodedBytes ?? 0
+    let fullBytes = full.estimatedDecodedBytes ?? 0
+    print("M2.3 PERF JPEG 6000x4000 reduced=\(initialMilliseconds)ms full=\(fullMilliseconds)ms initialBytes=\(initialBytes) fullBytes=\(fullBytes)")
+    #expect(max(initial.cgImage.width, initial.cgImage.height) <= ImageLoadingPolicy.maximumInitialDimension)
+    #expect(full.pixelSize == NSSize(width: 6000, height: 4000))
+    #expect(fullBytes > initialBytes)
+}
+
+@Test func rapidPreviewRequestsPrioritizeLatestResourceAndMeasureReadiness() async throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source.jpg")
+    try makePreviewImage(at: source, type: .jpeg, width: 6000, height: 4000)
+    let urls = (0..<5).map { root.appendingPathComponent("navigation-\($0).jpg") }
+    for url in urls { try FileManager.default.copyItem(at: source, to: url) }
+
+    let coordinator = ImageLoadingCoordinator()
+    let events = LoadingEventProbe()
+    let requestIDs = urls.map { _ in UUID() }
+    for (url, id) in zip(urls.dropLast(), requestIDs.dropLast()) {
+        await coordinator.submit(id: id, url: url) { resultID, event in
+            events.record(resultID: resultID, event: event)
+        }
+    }
+    let clock = ContinuousClock()
+    let latestStart = clock.now
+    await coordinator.submit(id: requestIDs.last!, url: urls.last!) { resultID, event in
+        events.record(resultID: resultID, event: event)
+    }
+    await events.waitForRepresentation(for: requestIDs.last!)
+    let readinessMilliseconds = elapsedMilliseconds(from: latestStart, to: clock.now)
+    await coordinator.waitUntilIdle()
+    let snapshot = await coordinator.snapshot()
+    print("M2.3 PERF rapid_requests=5 latest_initial_ready=\(readinessMilliseconds)ms peak_decode_concurrency=\(snapshot.peakDecodeCount)")
+    #expect(snapshot.peakDecodeCount == 1)
+    #expect(events.snapshot().contains { $0.0 == requestIDs.last! && isAnyRepresentation($0.1) })
+}
+
+private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: ContinuousClock.Instant) -> Int {
+    let components = start.duration(to: end).components
+    return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
+}
+
 @Test func imageLoaderAppliesOrientationAndRetainsPNGAlpha() async throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -131,8 +221,10 @@ import UniformTypeIdentifiers
     try makePreviewImage(at: oriented, type: .jpeg, width: 60, height: 40, orientation: 6)
     try makePreviewImage(at: transparent, type: .png, width: 20, height: 30)
     let orientedImage = try await Task.detached { try ImageLoader.load(oriented) }.value
+    let reducedOrientedImage = try await Task.detached { try ImageLoader.decode(oriented, quality: .reduced) }.value
     let transparentImage = try await Task.detached { try ImageLoader.load(transparent) }.value
     #expect(orientedImage.pixelSize == NSSize(width: 40, height: 60))
+    #expect(reducedOrientedImage.pixelSize == NSSize(width: 40, height: 60))
     #expect(try ImageLoader.geometry(oriented).pixelSize == NSSize(width: 40, height: 60))
     #expect(transparentImage.cgImage.alphaInfo != .none && transparentImage.cgImage.alphaInfo != .noneSkipFirst && transparentImage.cgImage.alphaInfo != .noneSkipLast)
 }
@@ -257,7 +349,10 @@ import UniformTypeIdentifiers
             #expect(SortPreferenceStore(defaults: defaults).load() == BrowserSortPreference(column: column, ascending: ascending))
         }
     }
-    #expect(SortPreferenceStore().load() == BrowserSortPreference(column: .name, ascending: true))
+    let cleanSuiteName = "LeidCleanSortTests-\(UUID().uuidString)"
+    let cleanDefaults = UserDefaults(suiteName: cleanSuiteName)!
+    defer { cleanDefaults.removePersistentDomain(forName: cleanSuiteName) }
+    #expect(SortPreferenceStore(defaults: cleanDefaults).load() == BrowserSortPreference(column: .name, ascending: true))
 }
 
 @Test func imageLoaderRejectsUnsafeDimensionsBeforeAllocation() {
@@ -344,6 +439,64 @@ import UniformTypeIdentifiers
     #expect(!lateImageWasAccepted)
     #expect(!lateErrorWasAccepted)
     #expect(state.presentation == .closed)
+}
+
+@Test func progressiveRepresentationUpdatesDoNotChangeActiveRequestOrRegressQuality() {
+    var state = PreviewStateMachine()
+    let requestID = state.begin()
+    let firstRepresentation = state.showImage(for: requestID)
+    let secondRepresentation = state.showImage(for: requestID)
+    let obsoleteRepresentation = state.showImage(for: UUID())
+    #expect(firstRepresentation)
+    #expect(secondRepresentation)
+    #expect(!obsoleteRepresentation)
+    state.dismiss()
+    let lateRepresentation = state.showImage(for: requestID)
+    #expect(!lateRepresentation)
+}
+
+@Test func fullscreenInspectionIntentSurvivesLoadingAndUsesLatestTransitionDecision() {
+    var inspection = ImageInspectionState()
+    inspection.setManual(2.5)
+    let windowed = WindowedInspectionSnapshot(mode: inspection.mode, magnification: inspection.magnification)
+    inspection.select(.naturalFit)
+    #expect(inspection.mode == .naturalFit)
+    inspection.imageDidLoad(image: NSSize(width: 6000, height: 4000), viewport: NSSize(width: 900, height: 600),
+                            backingScale: 2, preservingManualMagnification: false)
+    #expect(inspection.mode == .naturalFit)
+    inspection.select(.manual, magnification: 3)
+    inspection.select(windowed.mode, magnification: windowed.magnification)
+    #expect(inspection.mode == .manual)
+    #expect(inspection.magnification == 2.5)
+}
+
+@Test @MainActor func inFlightFullscreenRestorationWinsOverInitialNavigationSnapshot() throws {
+    let image = try makeSyntheticPreviewImage(width: 128, height: 64)
+    let controller = ImagePreviewContentController()
+    controller.loadViewIfNeeded()
+    controller.show(image: image)
+    #expect(controller.handle(keyCode: 18, command: true))
+    #expect(controller.handle(keyCode: 126, command: true))
+    let windowed = controller.inspectionSnapshot
+    controller.showLoading(preservingInspection: true)
+    controller.activateNaturalFit()
+    #expect(controller.inspectionSnapshot.mode == .naturalFit)
+    controller.restoreInspection(windowed)
+    #expect(controller.inspectionSnapshot.mode == .manual)
+    let id = UUID()
+    controller.show(representation: ImageRepresentation(requestID: id, sourcePixelSize: NSSize(width: 128, height: 64),
+                                                       image: image, quality: .full),
+                    status: .full, preservingInspection: true)
+    #expect(controller.inspectionSnapshot == windowed)
+}
+
+@Test func previewDetachmentDoesNotChangeResourceSessionAndExplicitPreviewReattaches() {
+    var attachment = PreviewAttachmentState()
+    #expect(attachment.isAttached)
+    attachment.detach()
+    #expect(!attachment.isAttached)
+    attachment.establishBrowserContext()
+    #expect(attachment.isAttached)
 }
 
 @Test func previewPanelPlacementCentersInsideOffsetVisibleFrame() {
@@ -458,6 +611,23 @@ import UniformTypeIdentifiers
     panel.contentView?.layoutSubtreeIfNeeded()
     #expect(panel.frame == initialPanelFrame)
 
+    let sourceSize = NSSize(width: 2400, height: 1600)
+    let requestID = UUID()
+    let reducedImage = try await Task.detached { try ImageLoader.decode(largeImageURL, quality: .reduced) }.value
+    let fullImage = try await Task.detached { try ImageLoader.decode(largeImageURL, quality: .full) }.value
+    contentController.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                               image: reducedImage, quality: .reduced),
+                           status: .upgrading, preservingInspection: true)
+    let magnificationBeforeUpgrade = contentController.currentMagnification
+    let frameBeforeUpgrade = panel.frame
+    contentController.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                               image: fullImage, quality: .full),
+                           status: .full, preservingInspection: true)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(contentController.currentMagnification == magnificationBeforeUpgrade)
+    #expect(contentController.currentSourcePixelSize == sourceSize)
+    #expect(panel.frame == frameBeforeUpgrade)
+
     #expect(contentController.handle(keyCode: 29, command: true))
     let initialViewportSize = contentController.viewportSize
     let initialFitMagnification = contentController.currentMagnification
@@ -505,6 +675,248 @@ import UniformTypeIdentifiers
         // Expected: the decoder checks cancellation before opening the source.
     } catch {
         Issue.record("Unexpected cancellation error: \(error)")
+    }
+}
+
+@Test func imageLoadingCoordinatorHoldsDecodeSlotUntilCancelledWorkReturnsAndKeepsOnlyLatestPendingRequest() async throws {
+    let gate = DecodeTestGate()
+    let calls = DecodeCallProbe()
+    let image = try makeSyntheticPreviewImage(width: 64, height: 32)
+    let backend = ImageLoadingBackend(
+        geometry: { url in
+            url.lastPathComponent == "first.png"
+                ? PreviewImageGeometry(pixelSize: NSSize(width: 3000, height: 2000))
+                : PreviewImageGeometry(pixelSize: NSSize(width: 100, height: 80))
+        },
+        decode: { url, quality in
+            calls.record("\(url.lastPathComponent):\(quality == .full ? "full" : "reduced")")
+            if url.lastPathComponent == "first.png" && quality == .reduced { gate.blockUntilReleased() }
+            return image
+        }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let root = URL(fileURLWithPath: "/tmp/progressive-coordinator")
+    let firstID = UUID()
+    await coordinator.submit(id: firstID, url: root.appendingPathComponent("first.png")) { _, _ in }
+    await gate.waitUntilStarted()
+
+    let obsoleteID = UUID()
+    await coordinator.submit(id: obsoleteID, url: root.appendingPathComponent("obsolete.png")) { _, _ in }
+    let latestID = UUID()
+    await coordinator.submit(id: latestID, url: root.appendingPathComponent("latest.png")) { _, _ in }
+    let waitingSnapshot = await coordinator.snapshot()
+    #expect(waitingSnapshot.activeDecodeCount == 1)
+    #expect(waitingSnapshot.peakDecodeCount == 1)
+    #expect(waitingSnapshot.hasPendingRequest)
+
+    gate.release()
+    await calls.waitFor("latest.png:full")
+    let finishedSnapshot = await coordinator.snapshot()
+    #expect(finishedSnapshot.peakDecodeCount == 1)
+    #expect(!calls.contains("obsolete.png:full"))
+    #expect(calls.contains("first.png:reduced"))
+}
+
+@Test func imageLoadingCoordinatorRetainsReducedRepresentationWhenUpgradeFails() async throws {
+    let image = try makeSyntheticPreviewImage(width: 128, height: 64)
+    let events = LoadingEventProbe()
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 3000, height: 2000)) },
+        decode: { _, quality in
+            if quality == .full { throw PreviewLoadingError.decodingFailed }
+            return image
+        }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    await coordinator.submit(id: id, url: URL(fileURLWithPath: "/tmp/partial-success.png")) { resultID, event in
+        events.record(resultID: resultID, event: event)
+    }
+    await events.waitForLimitedRepresentation()
+    let observed = events.snapshot()
+    #expect(observed.contains { $0.0 == id && isReducedRepresentation($0.1) })
+    #expect(observed.contains { $0.0 == id && isLimitedRepresentation($0.1) })
+    #expect(!observed.contains { $0.0 == id && isFailure($0.1) })
+}
+
+@Test func imageLoadingCoordinatorKeepsReducedImageWhenFullUpgradeExceedsBudget() async throws {
+    let image = try makeSyntheticPreviewImage(width: 128, height: 64)
+    let calls = DecodeCallProbe()
+    let events = LoadingEventProbe()
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 20_000, height: 20_000)) },
+        decode: { url, quality in
+            calls.record("\(url.lastPathComponent):\(quality == .full ? "full" : "reduced")")
+            return image
+        }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    await coordinator.submit(id: id, url: URL(fileURLWithPath: "/tmp/resource-limited.png")) { resultID, event in
+        events.record(resultID: resultID, event: event)
+    }
+    await events.waitForLimitedRepresentation()
+    await coordinator.waitUntilIdle()
+    #expect(calls.contains("resource-limited.png:reduced"))
+    #expect(!calls.contains("resource-limited.png:full"))
+    #expect(events.snapshot().contains { $0.0 == id && isReducedRepresentation($0.1) })
+    #expect(events.snapshot().contains { $0.0 == id && isLimitedRepresentation($0.1) })
+}
+
+@Test func imageLoadingCoordinatorDismissalDuringDecodeRejectsLateRepresentations() async throws {
+    let gate = DecodeTestGate()
+    let image = try makeSyntheticPreviewImage(width: 64, height: 32)
+    let events = LoadingEventProbe()
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 3000, height: 2000)) },
+        decode: { _, _ in gate.blockUntilReleased(); return image }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    await coordinator.submit(id: id, url: URL(fileURLWithPath: "/tmp/dismiss-during-decode.png")) { resultID, event in
+        events.record(resultID: resultID, event: event)
+    }
+    await gate.waitUntilStarted()
+    await coordinator.cancel(id: id)
+    let activeSnapshot = await coordinator.snapshot()
+    #expect(activeSnapshot.activeDecodeCount == 1)
+    gate.release()
+    await coordinator.waitUntilIdle()
+    let idleSnapshot = await coordinator.snapshot()
+    #expect(idleSnapshot.activeDecodeCount == 0)
+    #expect(!events.snapshot().contains { isAnyRepresentation($0.1) })
+}
+
+private func isAnyRepresentation(_ event: ImageLoadingEvent) -> Bool {
+    if case .representation = event { return true }
+    return false
+}
+
+private func isReducedRepresentation(_ event: ImageLoadingEvent) -> Bool {
+    if case .representation(let representation, _) = event { return representation.quality == .reduced }
+    return false
+}
+
+private func isLimitedRepresentation(_ event: ImageLoadingEvent) -> Bool {
+    if case .representation(_, status: .limited) = event { return true }
+    return false
+}
+
+private func isFailure(_ event: ImageLoadingEvent) -> Bool {
+    if case .failure = event { return true }
+    return false
+}
+
+private func makeSyntheticPreviewImage(width: Int, height: Int) throws -> DecodedPreviewImage {
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let image = context.makeImage() else { throw PreviewLoadingError.decodingFailed }
+    return DecodedPreviewImage(cgImage: image)
+}
+
+private final class DecodeTestGate: @unchecked Sendable {
+    private let started = DispatchSemaphore(value: 0)
+    private let released = DispatchSemaphore(value: 0)
+
+    func blockUntilReleased() {
+        started.signal()
+        released.wait()
+    }
+
+    func waitUntilStarted() async {
+        await Task.detached { self.waitForStartSignal() }.value
+    }
+
+    private func waitForStartSignal() { started.wait() }
+
+    func release() { released.signal() }
+}
+
+private final class DecodeCallProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [String] = []
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    func record(_ call: String) {
+        lock.lock()
+        calls.append(call)
+        let currentWaiters = waiters.removeValue(forKey: call) ?? []
+        lock.unlock()
+        currentWaiters.forEach { $0.resume() }
+    }
+
+    func contains(_ call: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls.contains(call)
+    }
+
+    func waitFor(_ call: String) async {
+        await withCheckedContinuation { continuation in register(continuation, for: call) }
+    }
+
+    private func register(_ continuation: CheckedContinuation<Void, Never>, for call: String) {
+        lock.lock()
+        if calls.contains(call) {
+            lock.unlock()
+            continuation.resume()
+        } else {
+            waiters[call, default: []].append(continuation)
+            lock.unlock()
+        }
+    }
+}
+
+private final class LoadingEventProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [(UUID, ImageLoadingEvent)] = []
+    private var limitedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var representationWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+
+    func record(resultID: UUID, event: ImageLoadingEvent) {
+        lock.lock()
+        events.append((resultID, event))
+        let isLimited = isLimitedRepresentation(event)
+        let waiters = isLimited ? limitedWaiters : []
+        if isLimited { limitedWaiters.removeAll() }
+        let isRepresentation = isAnyRepresentation(event)
+        let representationWaiters = isRepresentation ? self.representationWaiters.removeValue(forKey: resultID) ?? [] : []
+        lock.unlock()
+        waiters.forEach { $0.resume() }
+        representationWaiters.forEach { $0.resume() }
+    }
+
+    func snapshot() -> [(UUID, ImageLoadingEvent)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
+    }
+
+    func waitForLimitedRepresentation() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if events.contains(where: { isLimitedRepresentation($0.1) }) {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                limitedWaiters.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func waitForRepresentation(for id: UUID) async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if events.contains(where: { $0.0 == id && isAnyRepresentation($0.1) }) {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                representationWaiters[id, default: []].append(continuation)
+                lock.unlock()
+            }
+        }
     }
 }
 
