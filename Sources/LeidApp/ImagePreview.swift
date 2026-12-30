@@ -243,6 +243,7 @@ final class ImagePreviewContentController: NSViewController {
     private let oneToOneButton = NSButton()
     private var image: DecodedPreviewImage?
     private var inspection = ImageInspectionState()
+    private var isApplyingMagnification = false
     var onDismiss: (() -> Void)?
 
     override func loadView() {
@@ -392,6 +393,9 @@ final class ImagePreviewContentController: NSViewController {
 
     private func applyMagnification(anchor: NSPoint?) {
         guard image != nil else { return }
+        guard !isApplyingMagnification else { return }
+        isApplyingMagnification = true
+        defer { isApplyingMagnification = false }
         scrollView.minMagnification = inspection.effectiveMinimum
         updateDocumentSize()
         guard scrollView.window?.isVisible == true else {
@@ -438,6 +442,7 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     @objc private func viewportChanged() {
+        guard !isApplyingMagnification, !scrollView.isHandlingNativeMagnification else { return }
         guard let image else { return }
         let oldScale = lastBackingScale
         lastBackingScale = windowScale
@@ -473,8 +478,11 @@ final class ImagePreviewContentController: NSViewController {
 @MainActor
 private final class PreviewScrollView: NSScrollView {
     var magnificationChanged: ((CGFloat, NSPoint) -> Void)?
+    private(set) var isHandlingNativeMagnification = false
     override func magnify(with event: NSEvent) {
         let anchor = contentView.convert(event.locationInWindow, from: nil)
+        isHandlingNativeMagnification = true
+        defer { isHandlingNativeMagnification = false }
         super.magnify(with: event)
         magnificationChanged?(magnification, anchor)
     }

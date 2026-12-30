@@ -232,12 +232,14 @@ import UniformTypeIdentifiers
         backing: .buffered,
         defer: false
     )
+    defer { panel.close() }
     let contentController = ImagePreviewContentController()
     panel.contentViewController = contentController
     let visibleFrame = NSRect(x: 200, y: 100, width: 1200, height: 900)
     let initialPanelFrame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
     panel.setFrame(initialPanelFrame, display: false)
     panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
 
     #expect(panel.frame.size == NSSize(width: 960, height: 720))
     contentController.show(image: image)
