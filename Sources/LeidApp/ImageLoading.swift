@@ -182,6 +182,7 @@ actor ImageLoadingCoordinator {
     private let backend: ImageLoadingBackend
     private let logger = Logger(subsystem: "com.mafo02.leid", category: "ImageLoading")
     private var latestRequestID: UUID?
+    private var latestSubmissionSequence: UInt64 = 0
     private var pendingRequest: Request?
     private var isDraining = false
     private var activeDecode: Task<DecodedPreviewImage, Error>?
@@ -198,18 +199,27 @@ actor ImageLoadingCoordinator {
 
     init(backend: ImageLoadingBackend = .live) { self.backend = backend }
 
-    func submit(id: UUID, url: URL, sink: @escaping EventSink) {
+    @discardableResult
+    func submit(id: UUID, sequence: UInt64, url: URL, sink: @escaping EventSink) -> Bool {
+        guard sequence > latestSubmissionSequence else {
+            logger.debug("obsolete_submission_rejected id=\(id.uuidString, privacy: .public) sequence=\(sequence, privacy: .public)")
+            return false
+        }
+        latestSubmissionSequence = sequence
         latestRequestID = id
         pendingRequest = Request(id: id, url: url, sink: sink, startedAt: .now)
         activeDecode?.cancel()
         logger.debug("request_started id=\(id.uuidString, privacy: .public)")
-        guard !isDraining else { return }
+        guard !isDraining else { return true }
         isDraining = true
         Task { await drain() }
+        return true
     }
 
-    func cancel(id: UUID) {
-        guard latestRequestID == id else { return }
+    func cancel(id: UUID, sequence: UInt64) {
+        guard sequence >= latestSubmissionSequence else { return }
+        if sequence == latestSubmissionSequence, latestRequestID != id { return }
+        latestSubmissionSequence = sequence
         latestRequestID = nil
         pendingRequest = nil
         activeDecode?.cancel()

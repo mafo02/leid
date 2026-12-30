@@ -189,14 +189,15 @@ import UniformTypeIdentifiers
     let coordinator = ImageLoadingCoordinator()
     let events = LoadingEventProbe()
     let requestIDs = urls.map { _ in UUID() }
-    for (url, id) in zip(urls.dropLast(), requestIDs.dropLast()) {
-        await coordinator.submit(id: id, url: url) { resultID, event in
+    for (index, pair) in zip(urls.dropLast(), requestIDs.dropLast()).enumerated() {
+        let (url, id) = pair
+        await coordinator.submit(id: id, sequence: UInt64(index + 1), url: url) { resultID, event in
             events.record(resultID: resultID, event: event)
         }
     }
     let clock = ContinuousClock()
     let latestStart = clock.now
-    await coordinator.submit(id: requestIDs.last!, url: urls.last!) { resultID, event in
+    await coordinator.submit(id: requestIDs.last!, sequence: UInt64(urls.count), url: urls.last!) { resultID, event in
         events.record(resultID: resultID, event: event)
     }
     await events.waitForRepresentation(for: requestIDs.last!)
@@ -305,6 +306,20 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(state.magnification == 0.2)
     state.fit(image: NSSize(width: 400, height: 300), viewport: NSSize(width: 800, height: 600), backingScale: 2)
     #expect(state.mode == .fit && state.magnification == 4)
+}
+
+@Test func progressiveViewportAndBackingScaleChangesUseSourceDimensions() {
+    let sourceSize = NSSize(width: 6000, height: 4000)
+    let reducedRepresentationSize = NSSize(width: 2048, height: 1365)
+    var state = ImageInspectionState()
+    state.fit(image: sourceSize, viewport: NSSize(width: 900, height: 600), backingScale: 1)
+    #expect(abs(state.magnification - 0.15) < 0.0001)
+    let incorrectRepresentationFit = min(900 / reducedRepresentationSize.width,
+                                        600 / reducedRepresentationSize.height)
+    #expect(abs(state.magnification - incorrectRepresentationFit) > 0.1)
+    state.viewportChanged(image: sourceSize, viewport: NSSize(width: 900, height: 600), backingScale: 2)
+    #expect(abs(state.magnification - 0.3) < 0.0001)
+    #expect(state.presentationSize(image: sourceSize, backingScale: 2) == NSSize(width: 900, height: 600))
 }
 
 @Test func viewportPanningKeepsPointerDisplacementStableAcrossMagnifications() {
@@ -488,6 +503,124 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
                                                        image: image, quality: .full),
                     status: .full, preservingInspection: true)
     #expect(controller.inspectionSnapshot == windowed)
+}
+
+@Test @MainActor func fitNaturalFitDoubleClickAndResizeUseSourceGeometryDuringProgressiveLoading() throws {
+    _ = NSApplication.shared
+    let reducedImage = try makeSyntheticPreviewImage(width: 2048, height: 1365)
+    let requestID = UUID()
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 900, height: 700))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.show(representation: ImageRepresentation(requestID: requestID,
+                                                         sourcePixelSize: NSSize(width: 6000, height: 4000),
+                                                         image: reducedImage, quality: .reduced),
+                    status: .upgrading)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(controller.currentRepresentationPixelSize == NSSize(width: 2048, height: 1365))
+    #expect(controller.currentSourcePixelSize == NSSize(width: 6000, height: 4000))
+
+    #expect(controller.handle(keyCode: 19, command: true))
+    let naturalFitExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
+                                                      viewport: controller.viewportSize,
+                                                      backingScale: panel.backingScaleFactor,
+                                                      allowUpscale: false)
+    #expect(abs(controller.currentMagnification - naturalFitExpected) < 0.0001)
+
+    #expect(controller.handle(keyCode: 29, command: true))
+    let fitExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
+                                               viewport: controller.viewportSize,
+                                               backingScale: panel.backingScaleFactor,
+                                               allowUpscale: true)
+    #expect(abs(controller.currentMagnification - fitExpected) < 0.0001)
+
+    panel.setContentSize(NSSize(width: 640, height: 440))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    let resizedExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
+                                                   viewport: controller.viewportSize,
+                                                   backingScale: panel.backingScaleFactor,
+                                                   allowUpscale: true)
+    #expect(abs(controller.currentMagnification - resizedExpected) < 0.0001)
+    #expect(controller.currentSourcePixelSize == NSSize(width: 6000, height: 4000))
+
+    controller.toggleDoubleClick(at: NSPoint(x: controller.viewportSize.width / 2,
+                                             y: controller.viewportSize.height / 2))
+    #expect(controller.inspectionSnapshot.mode == .manual)
+    #expect(controller.currentMagnification == 1)
+    controller.toggleDoubleClick(at: NSPoint(x: controller.viewportSize.width / 2,
+                                             y: controller.viewportSize.height / 2))
+    let doubleClickNaturalExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
+                                                              viewport: controller.viewportSize,
+                                                              backingScale: panel.backingScaleFactor,
+                                                              allowUpscale: false)
+    #expect(controller.inspectionSnapshot.mode == .naturalFit)
+    #expect(abs(controller.currentMagnification - doubleClickNaturalExpected) < 0.0001)
+}
+
+@Test @MainActor func sameResourceUpgradePreservesPanZoomAndGeometryWhileNewResourceCentres() throws {
+    _ = NSApplication.shared
+    let reducedImage = try makeSyntheticPreviewImage(width: 2048, height: 1365)
+    let fullImage = try makeSyntheticPreviewImage(width: 6000, height: 4000)
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 700, height: 500))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    let sourceSize = NSSize(width: 6000, height: 4000)
+    let requestID = UUID()
+    controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                         image: reducedImage, quality: .reduced),
+                    status: .upgrading)
+    #expect(controller.handle(keyCode: 18, command: true))
+    #expect(controller.pan(dx: 0.12, dy: 0.08))
+    let anchorBeforeUpgrade = controller.currentSourceAnchorAtViewportCenter!
+    let zoomBeforeUpgrade = controller.currentMagnification
+    let documentFrameBeforeUpgrade = controller.currentDocumentFrame
+    let imageFrameBeforeUpgrade = controller.currentDisplayedImageFrame
+    let windowFrameBeforeUpgrade = panel.frame
+
+    controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                         image: fullImage, quality: .full),
+                    status: .full, preservingInspection: true)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(controller.currentMagnification == zoomBeforeUpgrade)
+    #expect(controller.currentSourceAnchorAtViewportCenter == anchorBeforeUpgrade)
+    #expect(controller.currentDocumentFrame == documentFrameBeforeUpgrade)
+    #expect(controller.currentDisplayedImageFrame == imageFrameBeforeUpgrade)
+    #expect(panel.frame == windowFrameBeforeUpgrade)
+    controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                         image: reducedImage, quality: .reduced),
+                    status: .upgrading, preservingInspection: true)
+    #expect(controller.currentRepresentationQuality == .full)
+    #expect(controller.currentQualityStatus == .full)
+    #expect(controller.currentRepresentationPixelSize == fullImage.pixelSize)
+
+    controller.showLoading(preservingInspection: true)
+    let destinationSize = NSSize(width: 3000, height: 1800)
+    controller.show(representation: ImageRepresentation(requestID: UUID(), sourcePixelSize: destinationSize,
+                                                         image: reducedImage, quality: .reduced),
+                    status: .upgrading, preservingInspection: true)
+    let destinationAnchor = controller.currentSourceAnchorAtViewportCenter!
+    #expect(abs(destinationAnchor.x - 0.5) < 0.001)
+    #expect(abs(destinationAnchor.y - 0.5) < 0.001)
+    #expect(controller.currentMagnification == zoomBeforeUpgrade)
+}
+
+private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingScale: CGFloat,
+                                      allowUpscale: Bool) -> CGFloat {
+    let candidate = min(viewport.width * backingScale / source.width,
+                        viewport.height * backingScale / source.height)
+    return allowUpscale ? candidate : min(1, candidate)
 }
 
 @Test func previewDetachmentDoesNotChangeResourceSessionAndExplicitPreviewReattaches() {
@@ -697,13 +830,13 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let root = URL(fileURLWithPath: "/tmp/progressive-coordinator")
     let firstID = UUID()
-    await coordinator.submit(id: firstID, url: root.appendingPathComponent("first.png")) { _, _ in }
+    await coordinator.submit(id: firstID, sequence: 1, url: root.appendingPathComponent("first.png")) { _, _ in }
     await gate.waitUntilStarted()
 
     let obsoleteID = UUID()
-    await coordinator.submit(id: obsoleteID, url: root.appendingPathComponent("obsolete.png")) { _, _ in }
+    await coordinator.submit(id: obsoleteID, sequence: 2, url: root.appendingPathComponent("obsolete.png")) { _, _ in }
     let latestID = UUID()
-    await coordinator.submit(id: latestID, url: root.appendingPathComponent("latest.png")) { _, _ in }
+    await coordinator.submit(id: latestID, sequence: 3, url: root.appendingPathComponent("latest.png")) { _, _ in }
     let waitingSnapshot = await coordinator.snapshot()
     #expect(waitingSnapshot.activeDecodeCount == 1)
     #expect(waitingSnapshot.peakDecodeCount == 1)
@@ -715,6 +848,56 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(finishedSnapshot.peakDecodeCount == 1)
     #expect(!calls.contains("obsolete.png:full"))
     #expect(calls.contains("first.png:reduced"))
+}
+
+@Test func imageLoadingCoordinatorRejectsReorderedSubmissionsAndStaleCancellations() async throws {
+    let gate = DecodeTestGate()
+    let calls = DecodeCallProbe()
+    let events = LoadingEventProbe()
+    let image = try makeSyntheticPreviewImage(width: 64, height: 32)
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 100, height: 80)) },
+        decode: { url, _ in
+            calls.record(url.lastPathComponent)
+            gate.blockUntilReleased()
+            return image
+        }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let newerID = UUID()
+    let newerAccepted = await coordinator.submit(id: newerID, sequence: 2,
+                                                 url: URL(fileURLWithPath: "/tmp/newer.png")) { id, event in
+        events.record(resultID: id, event: event)
+    }
+    #expect(newerAccepted)
+    await gate.waitUntilStarted()
+
+    let olderID = UUID()
+    let olderAccepted = await coordinator.submit(id: olderID, sequence: 1,
+                                                 url: URL(fileURLWithPath: "/tmp/older.png")) { id, event in
+        events.record(resultID: id, event: event)
+    }
+    #expect(!olderAccepted)
+    await coordinator.cancel(id: olderID, sequence: 1)
+    let stillActive = await coordinator.snapshot()
+    #expect(stillActive.activeDecodeCount == 1)
+    gate.release()
+    await events.waitForRepresentation(for: newerID)
+    await coordinator.waitUntilIdle()
+
+    #expect(calls.contains("newer.png"))
+    #expect(!calls.contains("older.png"))
+    #expect(events.snapshot().contains { $0.0 == newerID && isAnyRepresentation($0.1) })
+    #expect(!events.snapshot().contains { $0.0 == olderID })
+
+    let cancelledBeforeSubmissionID = UUID()
+    await coordinator.cancel(id: cancelledBeforeSubmissionID, sequence: 3)
+    let lateSubmissionAccepted = await coordinator.submit(id: cancelledBeforeSubmissionID, sequence: 3,
+                                                          url: URL(fileURLWithPath: "/tmp/cancelled-before-submit.png")) { id, event in
+        events.record(resultID: id, event: event)
+    }
+    #expect(!lateSubmissionAccepted)
+    #expect(!calls.contains("cancelled-before-submit.png"))
 }
 
 @Test func imageLoadingCoordinatorRetainsReducedRepresentationWhenUpgradeFails() async throws {
@@ -729,7 +912,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     )
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let id = UUID()
-    await coordinator.submit(id: id, url: URL(fileURLWithPath: "/tmp/partial-success.png")) { resultID, event in
+    await coordinator.submit(id: id, sequence: 1, url: URL(fileURLWithPath: "/tmp/partial-success.png")) { resultID, event in
         events.record(resultID: resultID, event: event)
     }
     await events.waitForLimitedRepresentation()
@@ -752,7 +935,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     )
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let id = UUID()
-    await coordinator.submit(id: id, url: URL(fileURLWithPath: "/tmp/resource-limited.png")) { resultID, event in
+    await coordinator.submit(id: id, sequence: 1, url: URL(fileURLWithPath: "/tmp/resource-limited.png")) { resultID, event in
         events.record(resultID: resultID, event: event)
     }
     await events.waitForLimitedRepresentation()
@@ -773,11 +956,11 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     )
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let id = UUID()
-    await coordinator.submit(id: id, url: URL(fileURLWithPath: "/tmp/dismiss-during-decode.png")) { resultID, event in
+    await coordinator.submit(id: id, sequence: 1, url: URL(fileURLWithPath: "/tmp/dismiss-during-decode.png")) { resultID, event in
         events.record(resultID: resultID, event: event)
     }
     await gate.waitUntilStarted()
-    await coordinator.cancel(id: id)
+    await coordinator.cancel(id: id, sequence: 1)
     let activeSnapshot = await coordinator.snapshot()
     #expect(activeSnapshot.activeDecodeCount == 1)
     gate.release()
