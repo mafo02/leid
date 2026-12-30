@@ -305,6 +305,21 @@ import UniformTypeIdentifiers
     panel.contentView?.layoutSubtreeIfNeeded()
     #expect(panel.frame == initialPanelFrame)
 
+    let initialViewportSize = contentController.viewportSize
+    let initialFitMagnification = contentController.currentMagnification
+    panel.setContentSize(NSSize(width: 650, height: 480))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(contentController.viewportSize != initialViewportSize)
+    #expect(contentController.isFitMode)
+    #expect(contentController.currentMagnification < initialFitMagnification)
+
+    #expect(contentController.handle(keyCode: 18, command: true))
+    panel.setContentSize(NSSize(width: 1000, height: 780))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(contentController.viewportSize != initialViewportSize)
+    #expect(!contentController.isFitMode)
+    #expect(contentController.currentMagnification == 1)
+
     panel.setContentSize(NSSize(width: 940, height: 700))
     panel.contentView?.layoutSubtreeIfNeeded()
     let manuallyResizedFrame = panel.frame

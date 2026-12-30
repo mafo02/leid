@@ -276,6 +276,9 @@ final class ImagePreviewContentController: NSViewController {
     private var inspection = ImageInspectionState()
     private var isApplyingMagnification = false
     var onDismiss: (() -> Void)?
+    var viewportSize: NSSize { scrollView.contentView.frame.size }
+    var currentMagnification: CGFloat { inspection.magnification }
+    var isFitMode: Bool { inspection.mode == .fit }
 
     override func loadView() {
         let root = PreviewBackgroundView()
@@ -334,6 +337,7 @@ final class ImagePreviewContentController: NSViewController {
             messageLabel.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 24),
             messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -24)
         ])
+        root.layoutAction = { [weak self] in self?.viewportChanged() }
         view = root
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
@@ -363,6 +367,8 @@ final class ImagePreviewContentController: NSViewController {
         inspection.imageDidLoad(image: image.pixelSize, viewport: scrollView.contentView.frame.size,
                                 backingScale: windowScale,
                                 preservingManualMagnification: preservingInspection)
+        lastViewportSize = scrollView.contentView.frame.size
+        lastBackingScale = windowScale
         updateDocumentSize()
         applyMagnification(anchor: nil)
         setControlsEnabled(true)
@@ -479,10 +485,13 @@ final class ImagePreviewContentController: NSViewController {
     @objc private func viewportChanged() {
         guard !isApplyingMagnification, !scrollView.isHandlingNativeMagnification else { return }
         guard let image else { return }
+        let viewport = scrollView.contentView.frame.size
         let oldScale = lastBackingScale
+        let viewportDidResize = lastViewportSize != viewport
+        lastViewportSize = viewport
         lastBackingScale = windowScale
-        if oldScale != windowScale || inspection.mode == .fit {
-            inspection.viewportChanged(image: image.pixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
+        if oldScale != windowScale || viewportDidResize {
+            inspection.viewportChanged(image: image.pixelSize, viewport: viewport, backingScale: windowScale)
             applyMagnification(anchor: nil)
         } else {
             updateDocumentSize()
@@ -491,6 +500,7 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     private var lastBackingScale: CGFloat = 1
+    private var lastViewportSize: NSSize?
 
     func handle(keyCode: UInt16, command: Bool) -> Bool {
         guard command, image != nil else { return false }
@@ -570,6 +580,13 @@ private final class PreviewDocumentView: NSView {
 
 @MainActor
 private final class PreviewBackgroundView: NSView {
+    var layoutAction: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        layoutAction?()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
         dirtyRect.fill()
