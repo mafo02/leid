@@ -893,6 +893,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var initialSizing = PreviewInitialSizingState()
     private var isApplyingInitialFrame = false
     private var windowedInspection: WindowedInspectionSnapshot?
+    private var pendingNavigationInspection: (requestID: UUID, snapshot: WindowedInspectionSnapshot)?
     private var dismissAfterFullscreenExit = false
     private var fullscreenState = PreviewFullscreenState()
 
@@ -922,8 +923,11 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     func present(url: URL, preservingInspection: Bool = false) {
         let isNewPreviewSession = state.presentation == .closed
+        let carriedInspection = preservingInspection && contentController.inspectionSnapshot.mode == .manual
+            ? contentController.inspectionSnapshot : nil
         loadingTask?.cancel()
         let requestID = state.begin()
+        pendingNavigationInspection = carriedInspection.map { (requestID, $0) }
         currentURL = url
         if isNewPreviewSession {
             initialSizing.begin(requestID: requestID)
@@ -961,9 +965,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
                 if self.state.showImage(for: requestID) {
                     if self.currentURL == url { self.owner?.previewDidNavigate(to: url) }
                     self.contentController.show(image: image, preservingInspection: preservingInspection)
+                    if let pending = self.pendingNavigationInspection, pending.requestID == requestID {
+                        self.contentController.restoreInspection(pending.snapshot)
+                        self.pendingNavigationInspection = nil
+                    }
                 }
             case .failure(let error):
                 guard !(error is CancellationError), self.state.showError(for: requestID) else { return }
+                if self.pendingNavigationInspection?.requestID == requestID { self.pendingNavigationInspection = nil }
                 self.contentController.show(error: error)
             }
             self.loadingTask = nil
@@ -977,6 +986,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         loadingTask?.cancel()
         loadingTask = nil
         currentURL = nil
+        pendingNavigationInspection = nil
         contentController.clear()
         panel.close()
     }
@@ -987,6 +997,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         loadingTask?.cancel()
         loadingTask = nil
         currentURL = nil
+        pendingNavigationInspection = nil
         contentController.clear()
         owner?.previewDidDismiss(self)
     }

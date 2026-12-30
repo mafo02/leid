@@ -438,6 +438,17 @@ import UniformTypeIdentifiers
     panel.contentView?.layoutSubtreeIfNeeded()
     #expect(panel.frame == initialPanelFrame)
 
+    #expect(contentController.handle(keyCode: 18, command: true))
+    #expect(contentController.currentMagnification == 1)
+    #expect(contentController.handle(keyCode: 126, command: true))
+    let manuallyZoomedMagnification = contentController.currentMagnification
+    contentController.showLoading(preservingInspection: true)
+    contentController.show(image: image, preservingInspection: true)
+    #expect(contentController.currentMagnification == manuallyZoomedMagnification)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(panel.frame == initialPanelFrame)
+
+    #expect(contentController.handle(keyCode: 29, command: true))
     let initialViewportSize = contentController.viewportSize
     let initialFitMagnification = contentController.currentMagnification
     panel.setContentSize(NSSize(width: 650, height: 480))
