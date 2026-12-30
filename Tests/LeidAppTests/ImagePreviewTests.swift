@@ -175,6 +175,98 @@ import UniformTypeIdentifiers
     }
 }
 
+@Test func freePanningSupportsSmallerEqualAndLargerImagesWithReversibleFractionalSteps() {
+    let viewport = NSSize(width: 100, height: 80)
+    for magnification: CGFloat in [0.5, 1.25] {
+        for imageSize in [NSSize(width: 60, height: 40),
+                          NSSize(width: 100, height: 80),
+                          NSSize(width: 260, height: 180)] {
+            var inspection = ImageInspectionState()
+            inspection.select(.manual, magnification: magnification)
+            let documentSize = inspection.documentSize(image: imageSize, viewport: viewport, backingScale: 1)
+            let documentViewport = NSSize(width: viewport.width / magnification,
+                                          height: viewport.height / magnification)
+            let imageDocumentSize = imageSize
+            let centeredOrigin = NSPoint(x: imageDocumentSize.width / 2,
+                                         y: imageDocumentSize.height / 2)
+            let right = PreviewViewportGeometry.keyboardPanDelta(contentDirection: NSPoint(x: 0.1, y: 0),
+                                                                 viewportSize: viewport,
+                                                                 magnification: magnification, flipped: false)
+            let left = PreviewViewportGeometry.keyboardPanDelta(contentDirection: NSPoint(x: -0.1, y: 0),
+                                                                viewportSize: viewport,
+                                                                magnification: magnification, flipped: false)
+            let movedRight = PreviewViewportGeometry.clampedScrollOrigin(
+                NSPoint(x: centeredOrigin.x + right.x, y: centeredOrigin.y),
+                documentSize: documentSize, viewportSize: documentViewport)
+            let reversed = PreviewViewportGeometry.clampedScrollOrigin(
+                NSPoint(x: movedRight.x + left.x, y: movedRight.y),
+                documentSize: documentSize, viewportSize: documentViewport)
+
+            #expect(documentSize == NSSize(width: imageSize.width + documentViewport.width,
+                                           height: imageSize.height + documentViewport.height))
+            #expect(movedRight.x > centeredOrigin.x)
+            #expect(abs(reversed.x - centeredOrigin.x) < 0.001)
+
+            let maximumOrigin = PreviewViewportGeometry.clampedScrollOrigin(
+                NSPoint(x: CGFloat.greatestFiniteMagnitude, y: CGFloat.greatestFiniteMagnitude),
+                documentSize: documentSize, viewportSize: documentViewport)
+            #expect(maximumOrigin == NSPoint(x: imageDocumentSize.width, y: imageDocumentSize.height))
+            let blockedStep = PreviewViewportGeometry.clampedScrollOrigin(
+                NSPoint(x: maximumOrigin.x + right.x, y: maximumOrigin.y),
+                documentSize: documentSize, viewportSize: documentViewport)
+            let reversedFromBoundary = PreviewViewportGeometry.clampedScrollOrigin(
+                NSPoint(x: blockedStep.x + left.x, y: blockedStep.y),
+                documentSize: documentSize, viewportSize: documentViewport)
+            #expect(blockedStep == maximumOrigin)
+            #expect(reversedFromBoundary.x < maximumOrigin.x)
+            let imageFrame = NSRect(x: documentViewport.width / 2, y: documentViewport.height / 2,
+                                    width: imageSize.width, height: imageSize.height)
+            #expect(min(imageFrame.maxX, maximumOrigin.x + documentViewport.width) > max(imageFrame.minX, maximumOrigin.x))
+            #expect(min(imageFrame.maxY, maximumOrigin.y + documentViewport.height) > max(imageFrame.minY, maximumOrigin.y))
+        }
+    }
+}
+
+@Test @MainActor func freePanningWorksForViewportSizedImageAndFitCommandsRecenter() throws {
+    _ = NSApplication.shared
+    let image = try makeSyntheticPreviewImage(width: 400, height: 300)
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 400, height: 300))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.show(image: image)
+
+    let originalMode = controller.inspectionSnapshot.mode
+    let originalMagnification = controller.currentMagnification
+    let originalAnchor = controller.currentSourceAnchorAtViewportCenter!
+    #expect(controller.pan(dx: 1, dy: 1))
+    #expect(controller.currentSourceAnchorAtViewportCenter!.x > originalAnchor.x)
+    #expect(controller.currentSourceAnchorAtViewportCenter!.y > originalAnchor.y)
+    #expect(controller.inspectionSnapshot.mode == originalMode)
+    #expect(controller.currentMagnification == originalMagnification)
+    #expect(controller.pan(dx: -1, dy: -1))
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - originalAnchor.x) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - originalAnchor.y) < 0.001)
+
+    #expect(controller.pan(dx: 1, dy: 0))
+    #expect(controller.handle(keyCode: 18, command: true))
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) < 0.001)
+    #expect(controller.pan(dx: 1, dy: 0))
+    #expect(controller.handle(keyCode: 29, command: true))
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) < 0.001)
+    #expect(controller.pan(dx: 1, dy: 0))
+    #expect(controller.handle(keyCode: 19, command: true))
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) < 0.001)
+}
+
 @Test @MainActor func manualResizePreservesInspectedAnchorWhileNaturalFitResizeCentresImage() throws {
     _ = NSApplication.shared
     let image = try makeSyntheticPreviewImage(width: 3000, height: 2000)
@@ -604,7 +696,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(state.mode == .manual)
     #expect(state.presentationSize(image: NSSize(width: 6000, height: 4000), backingScale: 2) == NSSize(width: 3000, height: 2000))
     #expect(state.presentationSize(image: NSSize(width: 6000, height: 4000), backingScale: 1) == NSSize(width: 6000, height: 4000))
-    #expect(state.documentSize(image: NSSize(width: 6000, height: 4000), viewport: NSSize(width: 900, height: 600), backingScale: 2) == NSSize(width: 3000, height: 2000))
+    #expect(state.documentSize(image: NSSize(width: 6000, height: 4000), viewport: NSSize(width: 900, height: 600), backingScale: 2) == NSSize(width: 3900, height: 2600))
     state.zoom(by: 1.25)
     #expect(state.magnification == 1.25)
     state.setManual(.infinity)
@@ -624,7 +716,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(state.magnification == 8)
     state.viewportChanged(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 200, height: 200), backingScale: 2)
     #expect(state.magnification == 4)
-    #expect(state.documentSize(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 500, height: 400), backingScale: 2) == NSSize(width: 125, height: 100))
+    #expect(state.documentSize(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 500, height: 400), backingScale: 2) == NSSize(width: 175, height: 150))
     state.setManual(1.7)
     state.viewportChanged(image: NSSize(width: 100, height: 100), viewport: NSSize(width: 1000, height: 1000), backingScale: 1)
     #expect(state.magnification == 1.7)

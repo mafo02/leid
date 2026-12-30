@@ -170,6 +170,14 @@ enum PreviewViewportGeometry {
                        y: (flipped ? -contentDirection.y : contentDirection.y) * viewportSize.height / scale)
     }
 
+    static func clampedScrollOrigin(_ proposed: NSPoint, documentSize: NSSize,
+                                    viewportSize: NSSize) -> NSPoint {
+        let maximumX = max(0, documentSize.width - viewportSize.width)
+        let maximumY = max(0, documentSize.height - viewportSize.height)
+        return NSPoint(x: min(maximumX, max(0, proposed.x)),
+                       y: min(maximumY, max(0, proposed.y)))
+    }
+
     static func sourceAnchor(pointInDocument: NSPoint, imageFrame: NSRect) -> NSPoint {
         let x = imageFrame.width > 0 ? (pointInDocument.x - imageFrame.minX) / imageFrame.width : 0.5
         let y = imageFrame.height > 0 ? (pointInDocument.y - imageFrame.minY) / imageFrame.height : 0.5
@@ -280,8 +288,8 @@ struct ImageInspectionState: Equatable {
         let imageSize = NSSize(width: image.width / Self.validScale(backingScale),
                                height: image.height / Self.validScale(backingScale))
         let scale = Self.validScale(magnification)
-        return NSSize(width: max(imageSize.width, viewport.width / scale),
-                      height: max(imageSize.height, viewport.height / scale))
+        return NSSize(width: imageSize.width + viewport.width / scale,
+                      height: imageSize.height + viewport.height / scale)
     }
 
     static func validScale(_ scale: CGFloat) -> CGFloat { scale.isFinite && scale > 0 ? scale : 1 }
@@ -724,7 +732,10 @@ final class ImagePreviewContentController: NSViewController {
         inspection.naturalFit(image: sourcePixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
         applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
     }
-    @objc private func oneToOne() { inspection.setManual(1); applyMagnification(anchor: viewportCenter) }
+    @objc private func oneToOne() {
+        inspection.setManual(1)
+        applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
+    }
 
     private var viewportCenter: NSPoint {
         NSPoint(x: scrollView.contentView.bounds.midX, y: scrollView.contentView.bounds.midY)
@@ -806,16 +817,25 @@ final class ImagePreviewContentController: NSViewController {
     func pan(dx: CGFloat, dy: CGFloat) -> Bool {
         guard image != nil else { return false }
         let clip = scrollView.contentView
-        let documentSize = documentView.frame.size
-        if (dx == 0 || documentSize.width <= clip.bounds.width) &&
-            (dy == 0 || documentSize.height <= clip.bounds.height) { return false }
         let delta = PreviewViewportGeometry.keyboardPanDelta(
             contentDirection: NSPoint(x: dx * 0.1, y: dy * 0.1),
             viewportSize: clip.frame.size,
             magnification: inspection.magnification,
             flipped: clip.isFlipped
         )
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x + delta.x, y: clip.bounds.origin.y + delta.y))
+        return panViewport(to: NSPoint(x: clip.bounds.origin.x + delta.x,
+                                      y: clip.bounds.origin.y + delta.y))
+    }
+
+    @discardableResult
+    func panViewport(to proposedOrigin: NSPoint) -> Bool {
+        guard image != nil else { return false }
+        let clip = scrollView.contentView
+        let origin = PreviewViewportGeometry.clampedScrollOrigin(proposedOrigin,
+                                                                 documentSize: documentView.frame.size,
+                                                                 viewportSize: clip.bounds.size)
+        guard origin != clip.bounds.origin else { return false }
+        clip.scroll(to: origin)
         scrollView.reflectScrolledClipView(clip)
         return true
     }
@@ -901,8 +921,8 @@ private final class PreviewImageView: NSImageView {
                 magnification: (inspectionController?.currentMagnification ?? 1),
                 flipped: clip.isFlipped
             )
-            clip.scroll(to: NSPoint(x: origin.x + delta.x, y: origin.y + delta.y))
-            enclosingScrollView?.reflectScrolledClipView(clip)
+            _ = inspectionController?.panViewport(to: NSPoint(x: origin.x + delta.x,
+                                                              y: origin.y + delta.y))
         }
     }
 }
