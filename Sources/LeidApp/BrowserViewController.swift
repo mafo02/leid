@@ -6,7 +6,8 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private let homeDirectory = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
     private var browserState: BrowserState
     private var history: NavigationHistory { browserState.history }
-    private var items: [FileItem] { browserState.snapshot?.items ?? [] }
+    private var sortState = BrowserSortState()
+    private var items: [FileItem] = []
     private var selectedURLs: Set<URL> { browserState.selectedURLs }
     private var showsHiddenItems: Bool { browserState.showsHiddenItems }
     private var statusMessage: String?
@@ -173,10 +174,21 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.addTableColumn(nameColumn)
         tableView.addTableColumn(sizeColumn)
         tableView.addTableColumn(modifiedColumn)
+        nameColumn.sortDescriptorPrototype = NSSortDescriptor(key: BrowserSortColumn.name.rawValue, ascending: true)
+        sizeColumn.sortDescriptorPrototype = NSSortDescriptor(key: BrowserSortColumn.size.rawValue, ascending: true)
+        modifiedColumn.sortDescriptorPrototype = NSSortDescriptor(key: BrowserSortColumn.modified.rawValue, ascending: true)
+        tableView.sortDescriptors = [NSSortDescriptor(key: BrowserSortColumn.name.rawValue, ascending: true)]
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard let descriptor = tableView.sortDescriptors.first else { return }
+        sortState.update(columnKey: descriptor.key, ascending: descriptor.ascending)
+        updateSortedItems()
+        reloadAndRestoreSelection()
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let item = items[row]
@@ -366,6 +378,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
             switch result {
             case .success(let snapshot):
                 guard self.browserState.commit(snapshot, for: request.id) else { return }
+                self.updateSortedItems()
                 self.spinner.stopAnimation(nil)
                 self.reloadAndRestoreSelection()
                 self.locationLabel.stringValue = self.history.current.path
@@ -401,6 +414,10 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.selectRowIndexes(rows, byExtendingSelection: false)
         isRestoringSelection = false
         browserState.updateSelection(authoritativeSelection)
+    }
+
+    private func updateSortedItems() {
+        items = sortState.sorted(browserState.snapshot?.items ?? [])
     }
 
     func previewSelectedImage() {

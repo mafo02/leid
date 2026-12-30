@@ -131,6 +131,33 @@ import Testing
     #expect(BrowserSelection.reconcile(selected, with: []) == [])
 }
 
+@Test func browserSortOrdersNameSizeAndModifiedInBothDirections() {
+    let root = URL(fileURLWithPath: "/tmp/sort-test")
+    let directory = FileItem(url: root.appendingPathComponent("folder"), displayName: "folder", kind: .directory,
+                             fileSize: nil, modificationDate: nil, isHidden: false,
+                             isSymbolicLink: false, isBrowsableDirectory: true)
+    let alpha = FileItem(url: root.appendingPathComponent("alpha"), displayName: "alpha", kind: .regularFile,
+                         fileSize: 10, modificationDate: Date(timeIntervalSince1970: 20), isHidden: false,
+                         isSymbolicLink: false, isBrowsableDirectory: false)
+    let beta = FileItem(url: root.appendingPathComponent("beta"), displayName: "beta", kind: .regularFile,
+                        fileSize: 30, modificationDate: Date(timeIntervalSince1970: 10), isHidden: false,
+                        isSymbolicLink: false, isBrowsableDirectory: false)
+    let items = [beta, alpha, directory]
+    var sort = BrowserSortState()
+
+    #expect(sort.sorted(items).map(\.displayName) == ["folder", "alpha", "beta"])
+    sort.update(columnKey: "size", ascending: true)
+    #expect(sort.sorted(items).map(\.displayName) == ["folder", "alpha", "beta"])
+    sort.update(columnKey: "size", ascending: false)
+    #expect(sort.sorted(items).map(\.displayName) == ["folder", "beta", "alpha"])
+    sort.update(columnKey: "modified", ascending: true)
+    #expect(sort.sorted(items).map(\.displayName) == ["folder", "beta", "alpha"])
+    sort.update(columnKey: "modified", ascending: false)
+    #expect(sort.sorted(items).map(\.displayName) == ["folder", "alpha", "beta"])
+    sort.update(columnKey: "name", ascending: false)
+    #expect(sort.sorted(items).map(\.displayName) == ["folder", "beta", "alpha"])
+}
+
 @Test func browserStateKeepsSelectionByURLAcrossRefreshTransitions() throws {
     let root = try makeTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }

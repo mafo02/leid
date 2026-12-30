@@ -46,6 +46,62 @@ enum BrowserSelection {
     }
 }
 
+enum BrowserSortColumn: String, Equatable {
+    case name
+    case size
+    case modified
+}
+
+struct BrowserSortState: Equatable {
+    private(set) var column: BrowserSortColumn = .name
+    private(set) var ascending = true
+
+    mutating func update(columnKey: String?, ascending: Bool) {
+        guard let columnKey, let column = BrowserSortColumn(rawValue: columnKey) else { return }
+        self.column = column
+        self.ascending = ascending
+    }
+
+    func sorted(_ items: [FileItem]) -> [FileItem] {
+        items.sorted(by: orderedBefore)
+    }
+
+    private func orderedBefore(_ lhs: FileItem, _ rhs: FileItem) -> Bool {
+        if lhs.isBrowsableDirectory != rhs.isBrowsableDirectory {
+            return lhs.isBrowsableDirectory
+        }
+
+        let comparison: ComparisonResult
+        switch column {
+        case .name:
+            comparison = lhs.displayName.localizedStandardCompare(rhs.displayName)
+        case .size:
+            comparison = compareOptional(lhs.fileSize, rhs.fileSize)
+        case .modified:
+            comparison = compareOptional(lhs.modificationDate, rhs.modificationDate)
+        }
+        if comparison != .orderedSame {
+            return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
+        }
+
+        let nameComparison = lhs.displayName.localizedStandardCompare(rhs.displayName)
+        if nameComparison != .orderedSame { return nameComparison == .orderedAscending }
+        return lhs.url.path.compare(rhs.url.path, options: [.literal]) == .orderedAscending
+    }
+
+    private func compareOptional<Value: Comparable>(_ lhs: Value?, _ rhs: Value?) -> ComparisonResult {
+        switch (lhs, rhs) {
+        case let (left?, right?):
+            if left < right { return .orderedAscending }
+            if left > right { return .orderedDescending }
+            return .orderedSame
+        case (nil, nil): return .orderedSame
+        case (nil, _?): return .orderedDescending
+        case (_?, nil): return .orderedAscending
+        }
+    }
+}
+
 enum DirectoryReaderError: LocalizedError {
     case notFound
     case notDirectory
