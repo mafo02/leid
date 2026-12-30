@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func installMenus() {
+    func installMenus() {
         let mainMenu = NSMenu()
         let appMenuItem = NSMenuItem(title: AppIdentity.displayName, action: nil, keyEquivalent: "")
         let appMenu = NSMenu(title: AppIdentity.displayName)
@@ -82,16 +82,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let previewMenuItem = NSMenuItem(title: "Preview", action: nil, keyEquivalent: "")
         let previewMenu = NSMenu(title: "Preview")
-        previewMenu.addItem(menuItem("Previous Image (← / ↑)", action: #selector(ImagePreviewPanel.previousImage(_:)), key: "", modifiers: []))
-        previewMenu.addItem(menuItem("Next Image (→ / ↓)", action: #selector(ImagePreviewPanel.nextImage(_:)), key: "", modifiers: []))
+        previewMenu.addItem(menuItem("Previous Image (← / ↑)", action: #selector(ImagePreviewWindow.previousImage(_:)), key: "", modifiers: []))
+        previewMenu.addItem(menuItem("Next Image (→ / ↓)", action: #selector(ImagePreviewWindow.nextImage(_:)), key: "", modifiers: []))
         let panHelpItem = NSMenuItem(title: "Pan with Option + Arrow Keys", action: nil, keyEquivalent: "")
         panHelpItem.isEnabled = false
         previewMenu.addItem(panHelpItem)
         previewMenu.addItem(.separator())
-        previewMenu.addItem(menuItem("Natural Fit", action: #selector(ImagePreviewPanel.previewNaturalFit(_:)), key: "2"))
-        previewMenu.addItem(menuItem("Fit to Viewport", action: #selector(ImagePreviewPanel.previewFit(_:)), key: "0"))
-        previewMenu.addItem(menuItem("Pixel-Accurate 1:1", action: #selector(ImagePreviewPanel.previewOneToOne(_:)), key: "1"))
-        previewMenu.addItem(menuItem("Toggle Fullscreen", action: #selector(ImagePreviewPanel.togglePreviewFullscreen(_:)), key: "f", modifiers: [.control, .command]))
+        previewMenu.addItem(menuItem("Natural Fit", action: #selector(ImagePreviewWindow.previewNaturalFit(_:)), key: "2"))
+        previewMenu.addItem(menuItem("Fit to Viewport", action: #selector(ImagePreviewWindow.previewFit(_:)), key: "0"))
+        previewMenu.addItem(menuItem("Pixel-Accurate 1:1", action: #selector(ImagePreviewWindow.previewOneToOne(_:)), key: "1"))
+        previewMenu.addItem(menuItem("Toggle Fullscreen", action: #selector(ImagePreviewWindow.togglePreviewFullscreen(_:)), key: "f", modifiers: [.control, .command]))
         previewMenuItem.submenu = previewMenu
         mainMenu.addItem(previewMenuItem)
 

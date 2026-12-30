@@ -110,15 +110,15 @@ import UniformTypeIdentifiers
 @Test @MainActor func resizeIntentBeforeImageDeliverySelectsFitAndUsesSourceGeometry() throws {
     _ = NSApplication.shared
     let reducedImage = try makeSyntheticPreviewImage(width: 100, height: 75)
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 900, height: 700))
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 900, height: 700))
     controller.loadViewIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.userInitiatedWindowResize()
     #expect(controller.inspectionSnapshot.mode == .fit)
 
@@ -128,7 +128,7 @@ import UniformTypeIdentifiers
                     status: .upgrading, preservingInspection: true)
     let expected = expectedFitMagnification(source: NSSize(width: 400, height: 300),
                                             viewport: controller.viewportSize,
-                                            backingScale: panel.backingScaleFactor, allowUpscale: true)
+                                            backingScale: window.backingScaleFactor, allowUpscale: true)
     #expect(controller.inspectionSnapshot.mode == .fit)
     #expect(abs(controller.currentMagnification - expected) < 0.0001)
 }
@@ -281,15 +281,15 @@ import UniformTypeIdentifiers
 @Test @MainActor func keyboardZoomKeepsTheInspectedSourceAnchorAfterFreePanning() throws {
     _ = NSApplication.shared
     let image = try makeSyntheticPreviewImage(width: 1600, height: 1200)
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 500, height: 400))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 500, height: 400))
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.show(image: image)
 
     #expect(controller.handle(keyCode: 18, command: true))
@@ -306,15 +306,15 @@ import UniformTypeIdentifiers
 @Test @MainActor func nativeMagnificationCallbackPreservesGestureSourceAnchorAfterCanvasResizing() throws {
     _ = NSApplication.shared
     let image = try makeSyntheticPreviewImage(width: 1600, height: 1200)
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 500, height: 400))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 500, height: 400))
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.show(image: image)
     #expect(controller.handle(keyCode: 18, command: true))
     #expect(controller.pan(dx: 1, dy: 1))
@@ -339,15 +339,15 @@ import UniformTypeIdentifiers
 @Test @MainActor func freePanningWorksForViewportSizedImageAndFitCommandsRecenter() throws {
     _ = NSApplication.shared
     let image = try makeSyntheticPreviewImage(width: 400, height: 300)
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 400, height: 300))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 400, height: 300))
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.show(image: image)
 
     let originalMode = controller.inspectionSnapshot.mode
@@ -379,15 +379,15 @@ import UniformTypeIdentifiers
 @Test @MainActor func manualResizePreservesInspectedAnchorWhileNaturalFitResizeCentresImage() throws {
     _ = NSApplication.shared
     let image = try makeSyntheticPreviewImage(width: 3000, height: 2000)
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 700, height: 500))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 700, height: 500))
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.show(image: image)
 
     #expect(controller.handle(keyCode: 18, command: true))
@@ -395,8 +395,8 @@ import UniformTypeIdentifiers
     let manualAnchor = controller.currentSourceAnchorAtViewportCenter!
     #expect(manualAnchor.x > 0.5)
     #expect(manualAnchor.y > 0.5)
-    panel.setContentSize(NSSize(width: 900, height: 650))
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.setContentSize(NSSize(width: 900, height: 650))
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.userInitiatedWindowResize(preservingSourceAnchor: manualAnchor)
     #expect(controller.inspectionSnapshot.mode == .manual)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - manualAnchor.x) < 0.001)
@@ -404,29 +404,29 @@ import UniformTypeIdentifiers
 
     controller.activateNaturalFit()
     #expect(controller.pan(dx: 1, dy: 1))
-    panel.setContentSize(NSSize(width: 800, height: 600))
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.setContentSize(NSSize(width: 800, height: 600))
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.userInitiatedWindowResize()
     #expect(controller.inspectionSnapshot.mode == .fit)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) < 0.001)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) < 0.001)
 }
 
-@Test @MainActor func previewPanelRoutesArrowKeysWithoutModifiedNavigationFallback() {
+@Test @MainActor func previewWindowRoutesArrowKeysWithoutModifiedNavigationFallback() {
     _ = NSApplication.shared
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
+    window.contentViewController = controller
     var navigations: [PreviewImageNavigationDirection] = []
-    panel.navigateAction = { navigations.append($0) }
+    window.navigateAction = { navigations.append($0) }
     func send(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) {
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
-                                     timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                      characters: "", charactersIgnoringModifiers: "",
                                      isARepeat: false, keyCode: keyCode)!
-        panel.keyDown(with: event)
+        window.keyDown(with: event)
     }
 
     send(123)
@@ -439,6 +439,41 @@ import UniformTypeIdentifiers
     for keyCode: UInt16 in [123, 124, 125, 126] { send(keyCode, modifiers: [.option]) }
     for keyCode: UInt16 in [123, 124, 125, 126] { send(keyCode, modifiers: [.shift]) }
     #expect(navigations.isEmpty)
+}
+
+@Test @MainActor func regularPreviewWindowHandlesCommandWAndPreviewMenuRouting() {
+    _ = NSApplication.shared
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { window.close() }
+    #expect(window.canBecomeKey)
+    #expect(window.canBecomeMain)
+    #expect(window.level == .normal)
+    #expect(ImagePreviewWindow.previewCollectionBehavior.contains(.fullScreenPrimary))
+
+    var dismissalCount = 0
+    window.dismissAction = { dismissalCount += 1 }
+    let commandW = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+                                    timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                    characters: "w", charactersIgnoringModifiers: "w",
+                                    isARepeat: false, keyCode: 13)!
+    window.keyDown(with: commandW)
+    #expect(dismissalCount == 1)
+
+    let previousMainMenu = NSApp.mainMenu
+    let previousWindowsMenu = NSApp.windowsMenu
+    defer {
+        NSApp.mainMenu = previousMainMenu
+        NSApp.windowsMenu = previousWindowsMenu
+    }
+    AppDelegate().installMenus()
+    let previewMenu = NSApp.mainMenu?.item(withTitle: "Preview")?.submenu
+    #expect(previewMenu?.item(withTitle: "Toggle Fullscreen")?.action == #selector(ImagePreviewWindow.togglePreviewFullscreen(_:)))
+    #expect(previewMenu?.item(withTitle: "Fit to Viewport")?.action == #selector(ImagePreviewWindow.previewFit(_:)))
+    let closeItem = NSApp.windowsMenu?.item(withTitle: "Close")
+    #expect(closeItem?.action == #selector(NSWindow.performClose(_:)))
+    #expect(closeItem?.keyEquivalent == "w")
+    #expect(closeItem?.keyEquivalentModifierMask == .command)
 }
 
 @Test func previewImageNavigationSkipsUnsupportedItemsAndStopsAtFolderEdges() throws {
@@ -684,24 +719,17 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     var state = PreviewFullscreenState()
     let windowedDismissalWasDeferred = state.requestDismissal()
     #expect(!windowedDismissalWasDeferred)
-    #expect(state.shouldHidePanelOnDeactivate)
-    #expect(!state.shouldPromotePreviewToMain)
     state.willEnter()
     #expect(state.phase == .entering)
-    #expect(!state.shouldHidePanelOnDeactivate)
-    #expect(state.shouldPromotePreviewToMain)
     let enteringDismissalWasDeferred = state.requestDismissal()
     #expect(enteringDismissalWasDeferred)
     state.didEnter()
     #expect(state.phase == .fullscreen && state.dismissalPending)
-    #expect(!state.shouldHidePanelOnDeactivate)
     state.willExit()
     #expect(state.phase == .exiting)
     let dismissalAfterExit = state.didExit()
     #expect(dismissalAfterExit)
     #expect(state.phase == .windowed && !state.dismissalPending)
-    #expect(state.shouldHidePanelOnDeactivate)
-    #expect(!state.shouldPromotePreviewToMain)
 
     state.willEnter()
     state.didEnter()
@@ -716,7 +744,6 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let failedExitHasPendingDismissal = state.exitFailed()
     #expect(!failedExitHasPendingDismissal)
     #expect(state.phase == .fullscreen)
-    #expect(state.shouldPromotePreviewToMain)
 }
 
 @Test func naturalFitNeverUpscalesAndRecalculatesAfterViewportChanges() {
@@ -933,35 +960,33 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
 @Test @MainActor func fullscreenCompletionFitsSmallImagesToFinalViewportWithoutOverridingManualMode() throws {
     _ = NSApplication.shared
     let image = try makeSyntheticPreviewImage(width: 240, height: 160)
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
-    #expect(!panel.canBecomeMain)
-    panel.setFullscreenMainWindowRole(true)
-    #expect(panel.canBecomeMain)
-    panel.setFullscreenMainWindowRole(false)
-    #expect(!panel.canBecomeMain)
+    defer { window.close() }
+    #expect(window.canBecomeKey)
+    #expect(window.canBecomeMain)
+    #expect(window.level == .normal)
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 500, height: 400))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 500, height: 400))
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.show(image: image)
     controller.fullscreenPresentationWillBegin()
     #expect(!controller.isPreviewImageVisible)
     controller.activateFullscreenFit()
     let smallViewportMagnification = controller.currentMagnification
 
-    panel.setContentSize(NSSize(width: 1200, height: 900))
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.setContentSize(NSSize(width: 1200, height: 900))
+    window.contentView?.layoutSubtreeIfNeeded()
     #expect(controller.pan(dx: 1, dy: 1))
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) > 0.001)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) > 0.001)
     controller.fullscreenPresentationDidChange()
     let fullscreenFit = expectedFitMagnification(source: image.pixelSize,
                                                  viewport: controller.viewportSize,
-                                                 backingScale: panel.backingScaleFactor,
+                                                 backingScale: window.backingScaleFactor,
                                                  allowUpscale: true)
     #expect(controller.inspectionSnapshot.mode == .fit)
     #expect(controller.currentMagnification >= smallViewportMagnification)
@@ -972,7 +997,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
 
     #expect(controller.handle(keyCode: 18, command: true))
     let manualMagnification = controller.currentMagnification
-    panel.setContentSize(NSSize(width: 800, height: 600))
+    window.setContentSize(NSSize(width: 800, height: 600))
     controller.fullscreenPresentationDidChange()
     #expect(controller.inspectionSnapshot.mode == .manual)
     #expect(controller.currentMagnification == manualMagnification)
@@ -986,42 +1011,42 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     _ = NSApplication.shared
     let reducedImage = try makeSyntheticPreviewImage(width: 2048, height: 1365)
     let requestID = UUID()
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 900, height: 700))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 900, height: 700))
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     controller.show(representation: ImageRepresentation(requestID: requestID,
                                                          sourcePixelSize: NSSize(width: 6000, height: 4000),
                                                          image: reducedImage, quality: .reduced),
                     status: .upgrading)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentView?.layoutSubtreeIfNeeded()
     #expect(controller.currentRepresentationPixelSize == NSSize(width: 2048, height: 1365))
     #expect(controller.currentSourcePixelSize == NSSize(width: 6000, height: 4000))
 
     #expect(controller.handle(keyCode: 19, command: true))
     let naturalFitExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
                                                       viewport: controller.viewportSize,
-                                                      backingScale: panel.backingScaleFactor,
+                                                      backingScale: window.backingScaleFactor,
                                                       allowUpscale: false)
     #expect(abs(controller.currentMagnification - naturalFitExpected) < 0.0001)
 
     #expect(controller.handle(keyCode: 29, command: true))
     let fitExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
                                                viewport: controller.viewportSize,
-                                               backingScale: panel.backingScaleFactor,
+                                               backingScale: window.backingScaleFactor,
                                                allowUpscale: true)
     #expect(abs(controller.currentMagnification - fitExpected) < 0.0001)
 
-    panel.setContentSize(NSSize(width: 640, height: 440))
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.setContentSize(NSSize(width: 640, height: 440))
+    window.contentView?.layoutSubtreeIfNeeded()
     let resizedExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
                                                    viewport: controller.viewportSize,
-                                                   backingScale: panel.backingScaleFactor,
+                                                   backingScale: window.backingScaleFactor,
                                                    allowUpscale: true)
     #expect(abs(controller.currentMagnification - resizedExpected) < 0.0001)
     #expect(controller.currentSourcePixelSize == NSSize(width: 6000, height: 4000))
@@ -1034,7 +1059,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
                                              y: controller.viewportSize.height / 2))
     let doubleClickNaturalExpected = expectedFitMagnification(source: NSSize(width: 6000, height: 4000),
                                                               viewport: controller.viewportSize,
-                                                              backingScale: panel.backingScaleFactor,
+                                                              backingScale: window.backingScaleFactor,
                                                               allowUpscale: false)
     #expect(controller.inspectionSnapshot.mode == .naturalFit)
     #expect(abs(controller.currentMagnification - doubleClickNaturalExpected) < 0.0001)
@@ -1044,15 +1069,15 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     _ = NSApplication.shared
     let reducedImage = try makeSyntheticPreviewImage(width: 2048, height: 1365)
     let fullImage = try makeSyntheticPreviewImage(width: 6000, height: 4000)
-    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    defer { panel.close() }
+    defer { window.close() }
     let controller = ImagePreviewContentController()
-    panel.contentViewController = controller
-    panel.setContentSize(NSSize(width: 700, height: 500))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 700, height: 500))
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
     let sourceSize = NSSize(width: 6000, height: 4000)
     let requestID = UUID()
     controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
@@ -1064,17 +1089,17 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let zoomBeforeUpgrade = controller.currentMagnification
     let documentFrameBeforeUpgrade = controller.currentDocumentFrame
     let imageFrameBeforeUpgrade = controller.currentDisplayedImageFrame
-    let windowFrameBeforeUpgrade = panel.frame
+    let windowFrameBeforeUpgrade = window.frame
 
     controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
                                                          image: fullImage, quality: .full),
                     status: .full, preservingInspection: true)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentView?.layoutSubtreeIfNeeded()
     #expect(controller.currentMagnification == zoomBeforeUpgrade)
     #expect(controller.currentSourceAnchorAtViewportCenter == anchorBeforeUpgrade)
     #expect(controller.currentDocumentFrame == documentFrameBeforeUpgrade)
     #expect(controller.currentDisplayedImageFrame == imageFrameBeforeUpgrade)
-    #expect(panel.frame == windowFrameBeforeUpgrade)
+    #expect(window.frame == windowFrameBeforeUpgrade)
     controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
                                                          image: reducedImage, quality: .reduced),
                     status: .upgrading, preservingInspection: true)
@@ -1109,9 +1134,9 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
     #expect(attachment.isAttached)
 }
 
-@Test func previewPanelPlacementCentersInsideOffsetVisibleFrame() {
+@Test func previewWindowPlacementCentersInsideOffsetVisibleFrame() {
     let visibleFrame = NSRect(x: -2560, y: 120, width: 1920, height: 1000)
-    let frame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
+    let frame = PreviewWindowPlacement.initialOuterFrame(within: visibleFrame)
     #expect(frame.size == NSSize(width: 1536, height: 800))
     #expect(frame.origin.x == -2368)
     #expect(frame.origin.y == 220)
@@ -1123,9 +1148,9 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
     #expect(frame.maxY <= visibleFrame.maxY)
 }
 
-@Test func previewPanelPlacementUsesScreenRelativeSizeOnSmallUsableArea() {
+@Test func previewWindowPlacementUsesScreenRelativeSizeOnSmallUsableArea() {
     let visibleFrame = NSRect(x: 1920, y: 0, width: 640, height: 480)
-    let frame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
+    let frame = PreviewWindowPlacement.initialOuterFrame(within: visibleFrame)
     #expect(frame.size == NSSize(width: 512, height: 384))
     #expect(frame.midX == visibleFrame.midX)
     #expect(frame.midY == visibleFrame.midY)
@@ -1136,39 +1161,39 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
 }
 
 @Test func previewPlacementChoosesScreenContainingMostOfBrowserWindow() {
-    let leftScreen = PreviewPanelPlacement.ScreenGeometry(
+    let leftScreen = PreviewWindowPlacement.ScreenGeometry(
         frame: NSRect(x: 0, y: 0, width: 1360, height: 1080),
         visibleFrame: NSRect(x: 0, y: 40, width: 1360, height: 1040)
     )
-    let rightScreen = PreviewPanelPlacement.ScreenGeometry(
+    let rightScreen = PreviewWindowPlacement.ScreenGeometry(
         frame: NSRect(x: 1360, y: 0, width: 1912, height: 1080),
         visibleFrame: NSRect(x: 1360, y: 40, width: 1912, height: 1040)
     )
     let browserWindow = NSRect(x: 200, y: 120, width: 960, height: 700)
 
-    #expect(PreviewPanelPlacement.visibleFrame(for: browserWindow, screens: [leftScreen, rightScreen]) == leftScreen.visibleFrame)
+    #expect(PreviewWindowPlacement.visibleFrame(for: browserWindow, screens: [leftScreen, rightScreen]) == leftScreen.visibleFrame)
 }
 
 @Test func previewPlacementUsesWindowScreenOnlyToBreakEqualOverlap() {
-    let leftScreen = PreviewPanelPlacement.ScreenGeometry(
+    let leftScreen = PreviewWindowPlacement.ScreenGeometry(
         frame: NSRect(x: 0, y: 0, width: 1360, height: 1080),
         visibleFrame: NSRect(x: 0, y: 40, width: 1360, height: 1040)
     )
-    let rightScreen = PreviewPanelPlacement.ScreenGeometry(
+    let rightScreen = PreviewWindowPlacement.ScreenGeometry(
         frame: NSRect(x: 1360, y: 0, width: 1912, height: 1080),
         visibleFrame: NSRect(x: 1360, y: 40, width: 1912, height: 1040)
     )
     let browserWindow = NSRect(x: 1000, y: 120, width: 500, height: 700)
 
-    #expect(PreviewPanelPlacement.visibleFrame(for: browserWindow, screens: [leftScreen, rightScreen],
+    #expect(PreviewWindowPlacement.visibleFrame(for: browserWindow, screens: [leftScreen, rightScreen],
                                                 preferredScreenFrame: rightScreen.frame) == leftScreen.visibleFrame)
     let equalOverlapWindow = NSRect(x: 1260, y: 120, width: 200, height: 700)
-    #expect(PreviewPanelPlacement.visibleFrame(for: equalOverlapWindow, screens: [leftScreen, rightScreen],
+    #expect(PreviewWindowPlacement.visibleFrame(for: equalOverlapWindow, screens: [leftScreen, rightScreen],
                                                 preferredScreenFrame: rightScreen.frame) == rightScreen.visibleFrame)
 }
 
-@Test @MainActor func imageAssignmentAndLayoutDoNotResizePreviewPanel() async throws {
-    #expect(ImagePreviewPanel.previewCollectionBehavior.contains(.fullScreenPrimary))
+@Test @MainActor func imageAssignmentAndLayoutDoNotResizePreviewWindow() async throws {
+    #expect(ImagePreviewWindow.previewCollectionBehavior.contains(.fullScreenPrimary))
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let largeImageURL = root.appendingPathComponent("large.png")
@@ -1176,27 +1201,27 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
     let image = try await Task.detached { try ImageLoader.load(largeImageURL) }.value
 
     _ = NSApplication.shared
-    let panel = ImagePreviewPanel(
+    let window = ImagePreviewWindow(
         contentRect: NSRect(origin: .zero, size: NSSize(width: 320, height: 240)),
         styleMask: [.titled, .closable, .resizable],
         backing: .buffered,
         defer: false
     )
-    defer { panel.close() }
+    defer { window.close() }
     let contentController = ImagePreviewContentController()
-    panel.contentViewController = contentController
+    window.contentViewController = contentController
     let visibleFrame = NSRect(x: 200, y: 100, width: 1200, height: 900)
-    let initialPanelFrame = PreviewAdaptiveSizing.frame(imagePixelSize: image.pixelSize, backingScale: 1,
+    let initialWindowFrame = PreviewAdaptiveSizing.frame(imagePixelSize: image.pixelSize, backingScale: 1,
                                                         visibleFrame: visibleFrame)
-    panel.setFrame(initialPanelFrame, display: false)
-    panel.contentView?.layoutSubtreeIfNeeded()
-    panel.makeKeyAndOrderFront(nil)
+    window.setFrame(initialWindowFrame, display: false)
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.makeKeyAndOrderFront(nil)
 
-    #expect(panel.frame == initialPanelFrame)
-    #expect(panel.frame.size == visibleFrame.size)
+    #expect(window.frame == initialWindowFrame)
+    #expect(window.frame.size == visibleFrame.size)
     contentController.show(image: image)
-    panel.contentView?.layoutSubtreeIfNeeded()
-    #expect(panel.frame == initialPanelFrame)
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(window.frame == initialWindowFrame)
 
     #expect(contentController.handle(keyCode: 19, modifiers: [.command], characters: "2", unmodifiedCharacters: "2"))
     #expect(contentController.handle(keyCode: 126, modifiers: [.command], characters: "", unmodifiedCharacters: ""))
@@ -1208,8 +1233,8 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
     #expect(contentController.handle(keyCode: 126, command: true))
     #expect(contentController.handle(keyCode: 125, command: true))
     #expect(contentController.handle(keyCode: 29, command: true))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    #expect(panel.frame == initialPanelFrame)
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(window.frame == initialWindowFrame)
 
     #expect(contentController.handle(keyCode: 18, command: true))
     #expect(contentController.currentMagnification == 1)
@@ -1218,8 +1243,8 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
     contentController.showLoading(preservingInspection: true)
     contentController.show(image: image, preservingInspection: true)
     #expect(contentController.currentMagnification == manuallyZoomedMagnification)
-    panel.contentView?.layoutSubtreeIfNeeded()
-    #expect(panel.frame == initialPanelFrame)
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(window.frame == initialWindowFrame)
 
     let sourceSize = NSSize(width: 2400, height: 1600)
     let requestID = UUID()
@@ -1229,40 +1254,40 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
                                                                image: reducedImage, quality: .reduced),
                            status: .upgrading, preservingInspection: true)
     let magnificationBeforeUpgrade = contentController.currentMagnification
-    let frameBeforeUpgrade = panel.frame
+    let frameBeforeUpgrade = window.frame
     contentController.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
                                                                image: fullImage, quality: .full),
                            status: .full, preservingInspection: true)
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.contentView?.layoutSubtreeIfNeeded()
     #expect(contentController.currentMagnification == magnificationBeforeUpgrade)
     #expect(contentController.currentSourcePixelSize == sourceSize)
-    #expect(panel.frame == frameBeforeUpgrade)
+    #expect(window.frame == frameBeforeUpgrade)
 
     #expect(contentController.handle(keyCode: 29, command: true))
     let initialViewportSize = contentController.viewportSize
     let initialFitMagnification = contentController.currentMagnification
-    panel.setContentSize(NSSize(width: 650, height: 480))
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.setContentSize(NSSize(width: 650, height: 480))
+    window.contentView?.layoutSubtreeIfNeeded()
     #expect(contentController.viewportSize != initialViewportSize)
     #expect(contentController.isFitMode)
     #expect(contentController.currentMagnification < initialFitMagnification)
 
     #expect(contentController.handle(keyCode: 18, command: true))
-    panel.setContentSize(NSSize(width: 1000, height: 780))
-    panel.contentView?.layoutSubtreeIfNeeded()
+    window.setContentSize(NSSize(width: 1000, height: 780))
+    window.contentView?.layoutSubtreeIfNeeded()
     #expect(contentController.viewportSize != initialViewportSize)
     #expect(!contentController.isFitMode)
     #expect(contentController.currentMagnification == 1)
 
-    panel.setContentSize(NSSize(width: 940, height: 700))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    let manuallyResizedFrame = panel.frame
+    window.setContentSize(NSSize(width: 940, height: 700))
+    window.contentView?.layoutSubtreeIfNeeded()
+    let manuallyResizedFrame = window.frame
     contentController.show(image: image)
-    panel.contentView?.layoutSubtreeIfNeeded()
-    #expect(panel.frame == manuallyResizedFrame)
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(window.frame == manuallyResizedFrame)
     #expect(contentController.handle(keyCode: 18, command: true))
-    panel.contentView?.layoutSubtreeIfNeeded()
-    #expect(panel.frame == manuallyResizedFrame)
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(window.frame == manuallyResizedFrame)
 }
 
 @Test func previewLoadingCooperatesWithTaskCancellation() async throws {

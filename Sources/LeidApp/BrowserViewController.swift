@@ -463,6 +463,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         guard imagePreviewController === controller else { return }
         imagePreviewController = nil
         if let window = view.window, window.isVisible, NSApp.isActive {
+            window.makeKeyAndOrderFront(nil)
             window.makeFirstResponder(tableView)
         }
     }

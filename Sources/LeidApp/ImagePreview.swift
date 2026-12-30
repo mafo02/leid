@@ -132,8 +132,6 @@ enum PreviewFullscreenPhase: Equatable { case windowed, entering, fullscreen, ex
 struct PreviewFullscreenState: Equatable {
     private(set) var phase: PreviewFullscreenPhase = .windowed
     private(set) var dismissalPending = false
-    var shouldHidePanelOnDeactivate: Bool { phase == .windowed }
-    var shouldPromotePreviewToMain: Bool { phase != .windowed }
 
     mutating func willEnter() { phase = .entering }
     mutating func didEnter() { phase = .fullscreen }
@@ -214,7 +212,7 @@ enum PreviewAdaptiveSizing {
         let requested = fits
             ? NSSize(width: max(minimumOuterSize.width, naturalOuter.width), height: max(minimumOuterSize.height, naturalOuter.height))
             : visibleFrame.size
-        return PreviewPanelPlacement.centeredFrame(ofSize: requested, within: visibleFrame)
+        return PreviewWindowPlacement.centeredFrame(ofSize: requested, within: visibleFrame)
     }
 }
 
@@ -307,8 +305,8 @@ struct ImageInspectionState: Equatable {
     static func validScale(_ scale: CGFloat) -> CGFloat { scale.isFinite && scale > 0 ? scale : 1 }
 }
 
-enum PreviewPanelPlacement {
-    static let initialPanelSizeFraction: CGFloat = 0.8
+enum PreviewWindowPlacement {
+    static let initialWindowSizeFraction: CGFloat = 0.8
 
     struct ScreenGeometry {
         let frame: NSRect
@@ -336,8 +334,8 @@ enum PreviewPanelPlacement {
 
     static func initialOuterFrame(within visibleFrame: NSRect) -> NSRect {
         centeredFrame(
-            ofSize: NSSize(width: visibleFrame.width * initialPanelSizeFraction,
-                           height: visibleFrame.height * initialPanelSizeFraction),
+            ofSize: NSSize(width: visibleFrame.width * initialWindowSizeFraction,
+                           height: visibleFrame.height * initialWindowSizeFraction),
             within: visibleFrame
         )
     }
@@ -1013,20 +1011,15 @@ private final class PreviewBackgroundView: NSView {
 }
 
 @MainActor
-final class ImagePreviewPanel: NSPanel {
+final class ImagePreviewWindow: NSWindow {
     static let previewCollectionBehavior: NSWindow.CollectionBehavior = [.fullScreenPrimary]
-    private var allowsMainWindowRole = false
 
     var dismissAction: (() -> Void)?
     var navigateAction: ((PreviewImageNavigationDirection) -> Void)?
     var toggleFullscreenAction: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { allowsMainWindowRole }
-
-    func setFullscreenMainWindowRole(_ active: Bool) {
-        allowsMainWindowRole = active
-    }
+    override var canBecomeMain: Bool { true }
 
     @objc func previousImage(_ sender: Any?) { navigateAction?(.previous) }
     @objc func nextImage(_ sender: Any?) { navigateAction?(.next) }
@@ -1035,12 +1028,6 @@ final class ImagePreviewPanel: NSPanel {
     @objc func previewFit(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.fit) }
     @objc func previewNaturalFit(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.naturalFit) }
     @objc func previewOneToOne(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.oneToOne) }
-
-    func restoreKeyFocusAfterFullscreenExit() {
-        DispatchQueue.main.async { [weak self] in
-            self?.makeKeyAndOrderFront(nil)
-        }
-    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -1101,7 +1088,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var liveResizeStartAnchor: NSPoint?
     private weak var owner: BrowserViewController?
     private let coordinator: ImageLoadingCoordinator
-    private let panel: ImagePreviewPanel
+    private let window: ImagePreviewWindow
     private let contentController = ImagePreviewContentController()
     private var state = PreviewStateMachine()
     private var currentURL: URL?
@@ -1118,28 +1105,34 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     init(owner: BrowserViewController, coordinator: ImageLoadingCoordinator = .shared) {
         self.owner = owner
         self.coordinator = coordinator
-        panel = ImagePreviewPanel(
+        window = ImagePreviewWindow(
             contentRect: NSRect(origin: .zero, size: NSSize(width: 320, height: 240)),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         super.init()
-        panel.title = "Image Preview"
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.hidesOnDeactivate = true
-        panel.isOpaque = true
-        panel.backgroundColor = ImagePreviewContentController.canvasColor
-        panel.becomesKeyOnlyIfNeeded = false
-        panel.collectionBehavior = ImagePreviewPanel.previewCollectionBehavior
-        panel.isReleasedWhenClosed = false
-        panel.minSize = NSSize(width: 320, height: 240)
-        panel.delegate = self
-        panel.dismissAction = { [weak self] in self?.dismissFromAnyPresentation() }
-        panel.navigateAction = { [weak self] direction in self?.navigateImage(direction) }
-        panel.toggleFullscreenAction = { [weak self] in self?.toggleFullscreen() }
-        panel.contentViewController = contentController
+        window.title = "Image Preview"
+        window.level = .normal
+        window.isOpaque = true
+        window.backgroundColor = ImagePreviewContentController.canvasColor
+        window.collectionBehavior = ImagePreviewWindow.previewCollectionBehavior
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 320, height: 240)
+        window.delegate = self
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(observeWindowActivation(_:)),
+                                                   name: name, object: nil)
+        }
+        window.dismissAction = { [weak self] in self?.dismissFromAnyPresentation() }
+        window.navigateAction = { [weak self] direction in self?.navigateImage(direction) }
+        window.toggleFullscreenAction = { [weak self] in self?.toggleFullscreen() }
+        window.contentViewController = contentController
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     func present(url: URL, preservingInspection: Bool = false) {
@@ -1165,9 +1158,9 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         } else if preservingInspection {
             initialSizing.invalidate()
         }
-        panel.title = url.lastPathComponent
+        window.title = url.lastPathComponent
         contentController.showLoading(preservingInspection: effectivePreservation)
-        if isNewPreviewSession { sizeAndCenterPanelForNewSession() }
+        if isNewPreviewSession { sizeAndCenterWindowForNewSession() }
         Task { [weak self, coordinator] in
             await coordinator.submit(id: requestID, sequence: sequence, url: url) { [weak self] resultID, event in
                 self?.receive(event, requestID: resultID)
@@ -1176,7 +1169,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         if isNewPreviewSession {
             startPresentationBudget(for: requestID)
         } else {
-            panel.makeKeyAndOrderFront(nil)
+            window.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -1189,7 +1182,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         guard state.activeRequestID == requestID else { return }
         switch event {
         case .metadata(let geometry):
-            presentInitialPanel(requestID: requestID, geometry: geometry)
+            presentInitialWindow(requestID: requestID, geometry: geometry)
         case .representation(let representation, let status):
             guard state.showImage(for: requestID) else { return }
             if representation.quality == .reduced || representation.quality == .full {
@@ -1198,7 +1191,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
                 logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality == .full ? "full" : "reduced", privacy: .public)")
             }
         case .failure(let message):
-            presentInitialPanel(requestID: requestID, geometry: nil)
+            presentInitialWindow(requestID: requestID, geometry: nil)
             guard state.showError(for: requestID) else { return }
             logger.error("initial_representation_failed id=\(requestID.uuidString, privacy: .public)")
             contentController.show(error: NSError(domain: "Leid.ImagePreview", code: 1,
@@ -1218,7 +1211,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         if let requestID, let sequence { Task { await coordinator.cancel(id: requestID, sequence: sequence) } }
         currentURL = nil
         contentController.clear()
-        panel.close()
+        window.close()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1253,34 +1246,34 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
                 return
             }
             guard !Task.isCancelled else { return }
-            self?.presentInitialPanel(requestID: requestID, geometry: nil)
+            self?.presentInitialWindow(requestID: requestID, geometry: nil)
         }
     }
 
-    private func presentInitialPanel(requestID: UUID, geometry: PreviewImageGeometry?) {
+    private func presentInitialWindow(requestID: UUID, geometry: PreviewImageGeometry?) {
         guard state.activeRequestID == requestID,
               initialSizing.canApply(requestID: requestID) else { return }
         if let geometry, initialSizing.canApplyAdaptiveFrame(requestID: requestID),
-           !panel.styleMask.contains(.fullScreen), let visibleFrame = targetVisibleFrame() {
+           !window.styleMask.contains(.fullScreen), let visibleFrame = targetVisibleFrame() {
             let screen = targetScreen()
             let frame = PreviewAdaptiveSizing.frame(imagePixelSize: geometry.pixelSize,
                                                     backingScale: screen?.backingScaleFactor ?? 1,
                                                     visibleFrame: visibleFrame)
             isApplyingInitialFrame = true
-            panel.setFrame(frame, display: false, animate: false)
+            window.setFrame(frame, display: false, animate: false)
             isApplyingInitialFrame = false
         }
         guard initialSizing.complete(requestID: requestID) else { return }
         presentationBudgetTask?.cancel()
         presentationBudgetTask = nil
-        panel.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func targetScreen() -> NSScreen? {
         let screens = NSScreen.screens
         guard let browserWindow = owner?.view.window else { return NSScreen.main }
-        let geometries = screens.map { PreviewPanelPlacement.ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-        let chosenVisible = PreviewPanelPlacement.visibleFrame(for: browserWindow.frame, screens: geometries,
+        let geometries = screens.map { PreviewWindowPlacement.ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let chosenVisible = PreviewWindowPlacement.visibleFrame(for: browserWindow.frame, screens: geometries,
                                                                 preferredScreenFrame: browserWindow.screen?.frame)
         return screens.first { $0.visibleFrame == chosenVisible } ?? browserWindow.screen ?? NSScreen.main
     }
@@ -1289,11 +1282,46 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private func toggleFullscreen() {
         guard state.presentation != .closed else { return }
-        if fullscreenState.phase == .windowed && !panel.styleMask.contains(.fullScreen) {
-            panel.setFullscreenMainWindowRole(true)
-            panel.makeMain()
+        logWindowState("fullscreen-toggle-requested")
+        window.toggleFullScreen(nil)
+    }
+
+    private func logWindowState(_ event: String) {
+        let phase = String(describing: fullscreenState.phase)
+        let previewIsKey = window.isKeyWindow
+        let previewIsMain = window.isMainWindow
+        let appKeyIsPreview = NSApp.keyWindow === window
+        let appMainIsPreview = NSApp.mainWindow === window
+        let isVisible = window.isVisible
+        let level = window.level.rawValue
+        let canBecomeMain = window.canBecomeMain
+        let canBecomeKey = window.canBecomeKey
+        let appIsActive = NSApp.isActive
+        let browserWindow = owner?.view.window
+        let browserIsVisible = browserWindow?.isVisible ?? false
+        let browserIsKey = browserWindow?.isKeyWindow ?? false
+        let browserIsMain = browserWindow?.isMainWindow ?? false
+        let browserLevel = browserWindow?.level.rawValue ?? -1
+        let windowOcclusion = window.occlusionState.rawValue
+        let browserOcclusion = browserWindow?.occlusionState.rawValue ?? 0
+        logger.info("Preview window event=\(event, privacy: .public) phase=\(phase, privacy: .public) appActive=\(appIsActive) previewKey=\(previewIsKey) previewMain=\(previewIsMain) appKeyIsPreview=\(appKeyIsPreview) appMainIsPreview=\(appMainIsPreview) visible=\(isVisible) occlusion=\(windowOcclusion) level=\(level) canBecomeKey=\(canBecomeKey) canBecomeMain=\(canBecomeMain) browserKey=\(browserIsKey) browserMain=\(browserIsMain) browserVisible=\(browserIsVisible) browserOcclusion=\(browserOcclusion) browserLevel=\(browserLevel)")
+    }
+
+    @objc private func observeWindowActivation(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        let isPreview = window === self.window
+        let isBrowser = window === owner?.view.window
+        guard isPreview || isBrowser else { return }
+        let role = isPreview ? "preview" : "browser"
+        let transition: String
+        switch notification.name {
+        case NSWindow.didBecomeKeyNotification: transition = "became-key"
+        case NSWindow.didResignKeyNotification: transition = "resigned-key"
+        case NSWindow.didBecomeMainNotification: transition = "became-main"
+        case NSWindow.didResignMainNotification: transition = "resigned-main"
+        default: return
         }
-        panel.toggleFullScreen(nil)
+        logWindowState("\(role)-\(transition)")
     }
 
     func windowWillMove(_ notification: Notification) {
@@ -1301,8 +1329,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func windowWillStartLiveResize(_ notification: Notification) {
-        guard !panel.styleMask.contains(.fullScreen) else { return }
-        liveResizeStartSize = panel.frame.size
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        liveResizeStartSize = window.frame.size
         liveResizeStartAnchor = contentController.currentSourceAnchorAtViewportCenter
     }
 
@@ -1312,66 +1340,61 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        if !isApplyingInitialFrame && !panel.styleMask.contains(.fullScreen) {
+        if !isApplyingInitialFrame && !window.styleMask.contains(.fullScreen) {
             initialSizing.userDidChangeWindow()
         }
         guard PreviewResizePolicy.isActualUserResize(liveResizeStarted: liveResizeStartSize != nil,
-                                                     isFullscreen: panel.styleMask.contains(.fullScreen),
+                                                     isFullscreen: window.styleMask.contains(.fullScreen),
                                                      startSize: liveResizeStartSize,
-                                                     currentSize: panel.frame.size) else { return }
+                                                     currentSize: window.frame.size) else { return }
         contentController.userInitiatedWindowResize(preservingSourceAnchor: liveResizeStartAnchor)
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
+        logWindowState("will-enter-fullscreen-before-policy")
         liveResizeStartSize = nil
         liveResizeStartAnchor = nil
         fullscreenState.willEnter()
-        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
-        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
-        panel.makeMain()
         initialSizing.invalidate()
         windowedInspection = contentController.inspectionSnapshot
         contentController.fullscreenPresentationWillBegin()
         contentController.activateFullscreenFit()
+        logWindowState("will-enter-fullscreen")
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         fullscreenState.didEnter()
+        logWindowState("did-enter-fullscreen")
         DispatchQueue.main.async { [weak self] in
             guard let self, self.fullscreenState.phase == .fullscreen else { return }
             self.contentController.fullscreenPresentationDidChange()
         }
-        if fullscreenState.dismissalPending { panel.toggleFullScreen(nil) }
+        if fullscreenState.dismissalPending { window.toggleFullScreen(nil) }
     }
 
     func windowWillExitFullScreen(_ notification: Notification) {
+        logWindowState("will-exit-fullscreen-before-policy")
         liveResizeStartSize = nil
         liveResizeStartAnchor = nil
         fullscreenState.willExit()
-        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
         contentController.fullscreenPresentationDidCancel()
         fullscreenInspection = contentController.inspectionSnapshot
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
+        logWindowState("will-exit-fullscreen")
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
         windowedInspection = nil
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.didExit()
-        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
-        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
-        if shouldDismiss {
-            dismiss()
-        } else {
-            panel.restoreKeyFocusAfterFullscreenExit()
-        }
+        logWindowState("did-exit-fullscreen")
+        if shouldDismiss { dismiss() }
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         contentController.fullscreenPresentationDidCancel()
         let shouldDismiss = fullscreenState.didExit()
-        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
-        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
+        logWindowState("failed-to-enter-fullscreen")
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
         windowedInspection = nil
         fullscreenInspection = nil
@@ -1381,15 +1404,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         if let snapshot = fullscreenInspection { contentController.restoreInspection(snapshot) }
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.exitFailed()
-        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
-        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
+        logWindowState("failed-to-exit-fullscreen")
         if shouldDismiss { dismiss() }
     }
 
     private func dismissFromAnyPresentation() {
-        if panel.styleMask.contains(.fullScreen) || fullscreenState.phase != .windowed {
+        if window.styleMask.contains(.fullScreen) || fullscreenState.phase != .windowed {
             guard fullscreenState.requestDismissal() else { return }
-            if fullscreenState.phase == .fullscreen { panel.toggleFullScreen(nil) }
+            if fullscreenState.phase == .fullscreen { window.toggleFullScreen(nil) }
         } else { dismiss() }
     }
 
@@ -1401,14 +1423,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         contentController.previewWindowDidBecomeKey()
     }
 
-    private func sizeAndCenterPanelForNewSession() {
+    private func sizeAndCenterWindowForNewSession() {
         let visibleFrame = targetVisibleFrame()
-        guard let visibleFrame else { panel.center(); return }
-        let frame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
-        panel.minSize = NSSize(width: min(PreviewAdaptiveSizing.minimumOuterSize.width, frame.width),
+        guard let visibleFrame else { window.center(); return }
+        let frame = PreviewWindowPlacement.initialOuterFrame(within: visibleFrame)
+        window.minSize = NSSize(width: min(PreviewAdaptiveSizing.minimumOuterSize.width, frame.width),
                                height: min(PreviewAdaptiveSizing.minimumOuterSize.height, frame.height))
         isApplyingInitialFrame = true
-        panel.setFrame(frame, display: false)
+        window.setFrame(frame, display: false)
         isApplyingInitialFrame = false
     }
 }
