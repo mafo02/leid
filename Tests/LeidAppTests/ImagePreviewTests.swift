@@ -615,6 +615,42 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(controller.inspectionSnapshot == windowed)
 }
 
+@Test @MainActor func fullscreenCompletionRefitsToFinalViewportWithoutOverridingManualMode() throws {
+    _ = NSApplication.shared
+    let image = try makeSyntheticPreviewImage(width: 2400, height: 1600)
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 500, height: 400))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.show(image: image)
+    controller.activateNaturalFit()
+    let smallViewportMagnification = controller.currentMagnification
+
+    panel.setContentSize(NSSize(width: 1200, height: 900))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.fullscreenPresentationDidChange()
+    let fullscreenFit = expectedFitMagnification(source: image.pixelSize,
+                                                 viewport: controller.viewportSize,
+                                                 backingScale: panel.backingScaleFactor,
+                                                 allowUpscale: false)
+    #expect(controller.inspectionSnapshot.mode == .naturalFit)
+    #expect(controller.currentMagnification >= smallViewportMagnification)
+    #expect(abs(controller.currentMagnification - fullscreenFit) < 0.0001)
+
+    #expect(controller.handle(keyCode: 18, command: true))
+    let manualMagnification = controller.currentMagnification
+    panel.setContentSize(NSSize(width: 800, height: 600))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.fullscreenPresentationDidChange()
+    #expect(controller.inspectionSnapshot.mode == .manual)
+    #expect(controller.currentMagnification == manualMagnification)
+}
+
 @Test @MainActor func fitNaturalFitDoubleClickAndResizeUseSourceGeometryDuringProgressiveLoading() throws {
     _ = NSApplication.shared
     let reducedImage = try makeSyntheticPreviewImage(width: 2048, height: 1365)

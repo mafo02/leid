@@ -559,6 +559,16 @@ final class ImagePreviewContentController: NSViewController {
 
     func backingScaleDidChange() { viewportChanged() }
 
+    func fullscreenPresentationDidChange() {
+        guard image != nil, let sourcePixelSize else { return }
+        inspection.viewportChanged(image: sourcePixelSize,
+                                   viewport: scrollView.contentView.frame.size,
+                                   backingScale: windowScale)
+        lastViewportSize = scrollView.contentView.frame.size
+        lastBackingScale = windowScale
+        applyMagnification(anchor: nil)
+    }
+
     func userInitiatedWindowResize() {
         inspection.userInitiatedResize(image: sourcePixelSize,
                                        viewport: scrollView.contentView.frame.size,
@@ -1146,6 +1156,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         fullscreenState.didEnter()
+        contentController.fullscreenPresentationDidChange()
         if fullscreenState.dismissalPending { panel.toggleFullScreen(nil) }
     }
 
