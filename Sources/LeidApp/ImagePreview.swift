@@ -931,6 +931,12 @@ final class ImagePreviewPanel: NSPanel {
     @objc func previewNaturalFit(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.naturalFit) }
     @objc func previewOneToOne(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.oneToOne) }
 
+    func restoreKeyFocusAfterFullscreenExit() {
+        DispatchQueue.main.async { [weak self] in
+            self?.makeKeyAndOrderFront(nil)
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers == [.control, .command], event.keyCode == 3 {
@@ -1199,7 +1205,11 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) {
         windowedInspection = nil
         fullscreenInspection = nil
-        if fullscreenState.didExit() { dismiss() }
+        if fullscreenState.didExit() {
+            dismiss()
+        } else {
+            panel.restoreKeyFocusAfterFullscreenExit()
+        }
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
