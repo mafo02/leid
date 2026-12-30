@@ -280,6 +280,10 @@ struct ImageInspectionState: Equatable {
     mutating func imageDidLoad(image: NSSize, viewport: NSSize, backingScale: CGFloat,
                                preservingManualMagnification: Bool) {
         if preservingManualMagnification && mode == .manual { return }
+        if preservingManualMagnification && mode == .fit {
+            fit(image: image, viewport: viewport, backingScale: backingScale)
+            return
+        }
         naturalFit(image: image, viewport: viewport, backingScale: backingScale)
     }
 
@@ -923,7 +927,9 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     func present(url: URL, preservingInspection: Bool = false) {
         let isNewPreviewSession = state.presentation == .closed
-        let carriedInspection = preservingInspection && contentController.inspectionSnapshot.mode == .manual
+        let effectivePreservation = preservingInspection ||
+            (!isNewPreviewSession && contentController.inspectionSnapshot.mode == .manual)
+        let carriedInspection = effectivePreservation && contentController.inspectionSnapshot.mode == .manual
             ? contentController.inspectionSnapshot : nil
         loadingTask?.cancel()
         let requestID = state.begin()
@@ -935,7 +941,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             initialSizing.invalidate()
         }
         panel.title = url.lastPathComponent
-        contentController.showLoading(preservingInspection: preservingInspection)
+        contentController.showLoading(preservingInspection: effectivePreservation)
         if isNewPreviewSession { sizeAndCenterPanelForNewSession() }
         panel.makeKeyAndOrderFront(nil)
 
@@ -964,7 +970,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             case .success(let image):
                 if self.state.showImage(for: requestID) {
                     if self.currentURL == url { self.owner?.previewDidNavigate(to: url) }
-                    self.contentController.show(image: image, preservingInspection: preservingInspection)
+                    self.contentController.show(image: image, preservingInspection: effectivePreservation)
                     if let pending = self.pendingNavigationInspection, pending.requestID == requestID {
                         self.contentController.restoreInspection(pending.snapshot)
                         self.pendingNavigationInspection = nil

@@ -59,6 +59,16 @@ import UniformTypeIdentifiers
     #expect(state.magnification == 1)
 }
 
+@Test func explicitFitModePersistsAndRefitsWhenNavigatingImages() {
+    var state = ImageInspectionState()
+    state.fit(image: NSSize(width: 1000, height: 800), viewport: NSSize(width: 500, height: 400), backingScale: 1)
+    #expect(state.mode == .fit && state.magnification == 0.5)
+    state.imageDidLoad(image: NSSize(width: 2000, height: 1000), viewport: NSSize(width: 500, height: 400),
+                       backingScale: 1, preservingManualMagnification: true)
+    #expect(state.mode == .fit)
+    #expect(state.magnification == 0.25)
+}
+
 @Test func previewImageNavigationSkipsUnsupportedItemsAndStopsAtFolderEdges() throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
