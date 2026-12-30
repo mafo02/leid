@@ -132,6 +132,7 @@ enum PreviewFullscreenPhase: Equatable { case windowed, entering, fullscreen, ex
 struct PreviewFullscreenState: Equatable {
     private(set) var phase: PreviewFullscreenPhase = .windowed
     private(set) var dismissalPending = false
+    var shouldHidePanelOnDeactivate: Bool { phase == .windowed }
 
     mutating func willEnter() { phase = .entering }
     mutating func didEnter() { phase = .fullscreen }
@@ -1122,6 +1123,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = true
+        panel.isOpaque = true
+        panel.backgroundColor = ImagePreviewContentController.canvasColor
         panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = ImagePreviewPanel.previewCollectionBehavior
         panel.isReleasedWhenClosed = false
@@ -1313,6 +1316,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         liveResizeStartSize = nil
         liveResizeStartAnchor = nil
         fullscreenState.willEnter()
+        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
         initialSizing.invalidate()
         windowedInspection = contentController.inspectionSnapshot
         contentController.fullscreenPresentationWillBegin()
@@ -1332,6 +1336,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         liveResizeStartSize = nil
         liveResizeStartAnchor = nil
         fullscreenState.willExit()
+        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
         contentController.fullscreenPresentationDidCancel()
         fullscreenInspection = contentController.inspectionSnapshot
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
@@ -1340,7 +1345,9 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) {
         windowedInspection = nil
         fullscreenInspection = nil
-        if fullscreenState.didExit() {
+        let shouldDismiss = fullscreenState.didExit()
+        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
+        if shouldDismiss {
             dismiss()
         } else {
             panel.restoreKeyFocusAfterFullscreenExit()
@@ -1349,15 +1356,19 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         contentController.fullscreenPresentationDidCancel()
+        let shouldDismiss = fullscreenState.didExit()
+        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
         windowedInspection = nil
         fullscreenInspection = nil
-        if fullscreenState.didExit() { dismiss() }
+        if shouldDismiss { dismiss() }
     }
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
         if let snapshot = fullscreenInspection { contentController.restoreInspection(snapshot) }
         fullscreenInspection = nil
-        if fullscreenState.exitFailed() { dismiss() }
+        let shouldDismiss = fullscreenState.exitFailed()
+        panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
+        if shouldDismiss { dismiss() }
     }
 
     private func dismissFromAnyPresentation() {
