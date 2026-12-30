@@ -607,6 +607,7 @@ final class ImagePreviewContentController: NSViewController {
 
     func fullscreenPresentationDidChange() {
         guard image != nil, let sourcePixelSize else { return }
+        let shouldCentreImage = inspection.mode != .manual
         view.layoutSubtreeIfNeeded()
         scrollView.layoutSubtreeIfNeeded()
         scrollView.contentView.layoutSubtreeIfNeeded()
@@ -615,7 +616,11 @@ final class ImagePreviewContentController: NSViewController {
                                    backingScale: windowScale)
         lastViewportSize = scrollView.contentView.frame.size
         lastBackingScale = windowScale
-        applyMagnification(anchor: nil)
+        if shouldCentreImage {
+            applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
+        } else {
+            applyMagnification(anchor: nil)
+        }
     }
 
     func userInitiatedWindowResize(preservingSourceAnchor: NSPoint? = nil) {

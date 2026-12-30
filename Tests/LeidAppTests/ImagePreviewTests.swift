@@ -830,6 +830,10 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let smallViewportMagnification = controller.currentMagnification
 
     panel.setContentSize(NSSize(width: 1200, height: 900))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    #expect(controller.pan(dx: 1, dy: 1))
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) > 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) > 0.001)
     controller.fullscreenPresentationDidChange()
     let fullscreenFit = expectedFitMagnification(source: image.pixelSize,
                                                  viewport: controller.viewportSize,
@@ -838,6 +842,8 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(controller.inspectionSnapshot.mode == .fit)
     #expect(controller.currentMagnification >= smallViewportMagnification)
     #expect(abs(controller.currentMagnification - fullscreenFit) < 0.0001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) < 0.001)
 
     #expect(controller.handle(keyCode: 18, command: true))
     let manualMagnification = controller.currentMagnification
