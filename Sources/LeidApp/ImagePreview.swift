@@ -595,6 +595,8 @@ private final class PreviewBackgroundView: NSView {
 
 @MainActor
 final class ImagePreviewPanel: NSPanel {
+    static let previewCollectionBehavior: NSWindow.CollectionBehavior = [.fullScreenPrimary]
+
     var dismissAction: (() -> Void)?
     var navigateAction: ((PreviewImageNavigationDirection) -> Void)?
 
@@ -645,6 +647,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         panel.level = .floating
         panel.hidesOnDeactivate = true
         panel.becomesKeyOnlyIfNeeded = false
+        panel.collectionBehavior = ImagePreviewPanel.previewCollectionBehavior
         panel.isReleasedWhenClosed = false
         panel.minSize = NSSize(width: 320, height: 240)
         panel.delegate = self

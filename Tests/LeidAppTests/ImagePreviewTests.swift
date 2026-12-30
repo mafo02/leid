@@ -271,6 +271,7 @@ import UniformTypeIdentifiers
 }
 
 @Test @MainActor func imageAssignmentAndLayoutDoNotResizePreviewPanel() async throws {
+    #expect(ImagePreviewPanel.previewCollectionBehavior.contains(.fullScreenPrimary))
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let largeImageURL = root.appendingPathComponent("large.png")
