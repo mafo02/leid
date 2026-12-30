@@ -29,14 +29,14 @@ enum PreviewArrowOperation: Equatable {
 
 enum PreviewArrowCommand {
     static func operation(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> PreviewArrowOperation? {
-        let flags = modifiers.intersection(.deviceIndependentFlagsMask)
+        let flags = modifiers.intersection([.command, .option, .control, .shift])
         switch (keyCode, flags) {
         case (123, []), (126, []): return .previousImage
         case (124, []), (125, []): return .nextImage
-        case (123, [.option]): return .pan(dx: -0.1, dy: 0)
-        case (124, [.option]): return .pan(dx: 0.1, dy: 0)
-        case (126, [.option]): return .pan(dx: 0, dy: -0.1)
-        case (125, [.option]): return .pan(dx: 0, dy: 0.1)
+        case (123, [.option]): return .pan(dx: -1, dy: 0)
+        case (124, [.option]): return .pan(dx: 1, dy: 0)
+        case (126, [.option]): return .pan(dx: 0, dy: 1)
+        case (125, [.option]): return .pan(dx: 0, dy: -1)
         default: return nil
         }
     }
@@ -137,6 +137,13 @@ enum PreviewViewportGeometry {
         let scale = ImageInspectionState.validScale(magnification)
         return NSPoint(x: -pointerDelta.x / scale,
                        y: (flipped ? 1 : -1) * pointerDelta.y / scale)
+    }
+
+    static func keyboardPanDelta(contentDirection: NSPoint, viewportSize: NSSize,
+                                 magnification: CGFloat, flipped: Bool) -> NSPoint {
+        let scale = ImageInspectionState.validScale(magnification)
+        return NSPoint(x: contentDirection.x * viewportSize.width / scale,
+                       y: (flipped ? -contentDirection.y : contentDirection.y) * viewportSize.height / scale)
     }
 
     static func sourceAnchor(pointInDocument: NSPoint, imageFrame: NSRect) -> NSPoint {
@@ -579,13 +586,17 @@ final class ImagePreviewContentController: NSViewController {
         applyMagnification(anchor: nil)
     }
 
-    func userInitiatedWindowResize() {
+    func userInitiatedWindowResize(preservingSourceAnchor: NSPoint? = nil) {
+        let wasManual = inspection.mode == .manual
+        let sourceAnchor = wasManual
+            ? (preservingSourceAnchor ?? sourceAnchorAtViewportCenter() ?? NSPoint(x: 0.5, y: 0.5))
+            : NSPoint(x: 0.5, y: 0.5)
         inspection.userInitiatedResize(image: sourcePixelSize,
                                        viewport: scrollView.contentView.frame.size,
                                        backingScale: windowScale)
         lastViewportSize = scrollView.contentView.frame.size
         lastBackingScale = windowScale
-        applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
+        applyMagnification(sourceAnchor: sourceAnchor, centeringAnchor: true)
         updateControls()
     }
 
@@ -774,8 +785,9 @@ final class ImagePreviewContentController: NSViewController {
         let documentSize = documentView.frame.size
         if (dx == 0 || documentSize.width <= clip.bounds.width) &&
             (dy == 0 || documentSize.height <= clip.bounds.height) { return false }
-        let delta = PreviewViewportGeometry.documentPanDelta(
-            pointerDelta: NSPoint(x: dx * clip.frame.width, y: dy * clip.frame.height),
+        let delta = PreviewViewportGeometry.keyboardPanDelta(
+            contentDirection: NSPoint(x: dx * 0.1, y: dy * 0.1),
+            viewportSize: clip.frame.size,
             magnification: inspection.magnification,
             flipped: clip.isFlipped
         )
@@ -975,6 +987,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private let logger = Logger(subsystem: "com.mafo02.leid", category: "ImagePreview")
     private var liveResizeStartSize: NSSize?
+    private var liveResizeStartAnchor: NSPoint?
     private weak var owner: BrowserViewController?
     private let coordinator: ImageLoadingCoordinator
     private let panel: ImagePreviewPanel
@@ -1139,10 +1152,12 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     func windowWillStartLiveResize(_ notification: Notification) {
         guard !panel.styleMask.contains(.fullScreen) else { return }
         liveResizeStartSize = panel.frame.size
+        liveResizeStartAnchor = contentController.currentSourceAnchorAtViewportCenter
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
         liveResizeStartSize = nil
+        liveResizeStartAnchor = nil
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -1153,11 +1168,12 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
                                                      isFullscreen: panel.styleMask.contains(.fullScreen),
                                                      startSize: liveResizeStartSize,
                                                      currentSize: panel.frame.size) else { return }
-        contentController.userInitiatedWindowResize()
+        contentController.userInitiatedWindowResize(preservingSourceAnchor: liveResizeStartAnchor)
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         liveResizeStartSize = nil
+        liveResizeStartAnchor = nil
         fullscreenState.willEnter()
         initialSizing.invalidate()
         windowedInspection = contentController.inspectionSnapshot
@@ -1174,6 +1190,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     func windowWillExitFullScreen(_ notification: Notification) {
         liveResizeStartSize = nil
+        liveResizeStartAnchor = nil
         fullscreenState.willExit()
         fullscreenInspection = contentController.inspectionSnapshot
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }

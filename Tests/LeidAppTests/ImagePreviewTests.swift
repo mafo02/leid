@@ -140,15 +140,75 @@ import UniformTypeIdentifiers
     #expect(PreviewArrowCommand.operation(keyCode: 126, modifiers: none) == .previousImage)
     #expect(PreviewArrowCommand.operation(keyCode: 124, modifiers: none) == .nextImage)
     #expect(PreviewArrowCommand.operation(keyCode: 125, modifiers: none) == .nextImage)
-    #expect(PreviewArrowCommand.operation(keyCode: 123, modifiers: option) == .pan(dx: -0.1, dy: 0))
-    #expect(PreviewArrowCommand.operation(keyCode: 124, modifiers: option) == .pan(dx: 0.1, dy: 0))
-    #expect(PreviewArrowCommand.operation(keyCode: 126, modifiers: option) == .pan(dx: 0, dy: -0.1))
-    #expect(PreviewArrowCommand.operation(keyCode: 125, modifiers: option) == .pan(dx: 0, dy: 0.1))
+    #expect(PreviewArrowCommand.operation(keyCode: 123, modifiers: option) == .pan(dx: -1, dy: 0))
+    #expect(PreviewArrowCommand.operation(keyCode: 124, modifiers: option) == .pan(dx: 1, dy: 0))
+    #expect(PreviewArrowCommand.operation(keyCode: 126, modifiers: option) == .pan(dx: 0, dy: 1))
+    #expect(PreviewArrowCommand.operation(keyCode: 125, modifiers: option) == .pan(dx: 0, dy: -1))
+    for nativeFlag: NSEvent.ModifierFlags in [.numericPad, .function, [.numericPad, .function]] {
+        #expect(PreviewArrowCommand.operation(keyCode: 123, modifiers: nativeFlag) == .previousImage)
+        #expect(PreviewArrowCommand.operation(keyCode: 124, modifiers: nativeFlag) == .nextImage)
+        #expect(PreviewArrowCommand.operation(keyCode: 123, modifiers: [.option, nativeFlag]) == .pan(dx: -1, dy: 0))
+        #expect(PreviewArrowCommand.operation(keyCode: 124, modifiers: [.option, nativeFlag]) == .pan(dx: 1, dy: 0))
+    }
     for modifiers: NSEvent.ModifierFlags in [[.command], [.shift], [.control], [.option, .shift], [.command, .option]] {
         for keyCode: UInt16 in [123, 124, 125, 126] {
             #expect(PreviewArrowCommand.operation(keyCode: keyCode, modifiers: modifiers) == nil)
         }
     }
+}
+
+@Test func keyboardPanRevealsRequestedDirectionAcrossViewOrientations() {
+    let viewport = NSSize(width: 500, height: 300)
+    for flipped in [false, true] {
+        let left = PreviewViewportGeometry.keyboardPanDelta(contentDirection: NSPoint(x: -1, y: 0),
+                                                            viewportSize: viewport, magnification: 2, flipped: flipped)
+        let right = PreviewViewportGeometry.keyboardPanDelta(contentDirection: NSPoint(x: 1, y: 0),
+                                                             viewportSize: viewport, magnification: 2, flipped: flipped)
+        let up = PreviewViewportGeometry.keyboardPanDelta(contentDirection: NSPoint(x: 0, y: 1),
+                                                          viewportSize: viewport, magnification: 2, flipped: flipped)
+        let down = PreviewViewportGeometry.keyboardPanDelta(contentDirection: NSPoint(x: 0, y: -1),
+                                                            viewportSize: viewport, magnification: 2, flipped: flipped)
+        #expect(left.x < 0 && left.y == 0)
+        #expect(right.x > 0 && right.y == 0)
+        #expect(up.x == 0 && (flipped ? up.y < 0 : up.y > 0))
+        #expect(down.x == 0 && (flipped ? down.y > 0 : down.y < 0))
+    }
+}
+
+@Test @MainActor func manualResizePreservesInspectedAnchorWhileNaturalFitResizeCentresImage() throws {
+    _ = NSApplication.shared
+    let image = try makeSyntheticPreviewImage(width: 3000, height: 2000)
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 700, height: 500))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.show(image: image)
+
+    #expect(controller.handle(keyCode: 18, command: true))
+    #expect(controller.pan(dx: 1, dy: 1))
+    let manualAnchor = controller.currentSourceAnchorAtViewportCenter!
+    #expect(manualAnchor.x > 0.5)
+    #expect(manualAnchor.y > 0.5)
+    panel.setContentSize(NSSize(width: 900, height: 650))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.userInitiatedWindowResize(preservingSourceAnchor: manualAnchor)
+    #expect(controller.inspectionSnapshot.mode == .manual)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - manualAnchor.x) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - manualAnchor.y) < 0.001)
+
+    controller.activateNaturalFit()
+    #expect(controller.pan(dx: 1, dy: 1))
+    panel.setContentSize(NSSize(width: 800, height: 600))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.userInitiatedWindowResize()
+    #expect(controller.inspectionSnapshot.mode == .fit)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - 0.5) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - 0.5) < 0.001)
 }
 
 @Test @MainActor func previewPanelRoutesArrowKeysWithoutModifiedNavigationFallback() {
