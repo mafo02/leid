@@ -34,10 +34,10 @@ enum PreviewMagnificationShortcut: Equatable {
     case zoomIn
     case zoomOut
 
-    static func action(characters: String, unmodifiedCharacters: String, shift: Bool) -> Self? {
-        if characters.contains("+") || (unmodifiedCharacters == "=" && shift) { return .zoomIn }
-        if characters.contains("´") || characters.contains("`") ||
-            unmodifiedCharacters.contains("´") || unmodifiedCharacters.contains("`") { return .zoomOut }
+    static func action(characters: String, unmodifiedCharacters: String) -> Self? {
+        let producedCharacters = characters.lowercased() + unmodifiedCharacters.lowercased()
+        if producedCharacters.contains("ö") { return .zoomIn }
+        if producedCharacters.contains("ä") { return .zoomOut }
         return nil
     }
 }
@@ -151,6 +151,12 @@ struct ImageInspectionState: Equatable {
 
     mutating func viewportChanged(image: NSSize, viewport: NSSize, backingScale: CGFloat) {
         if mode == .fit { fit(image: image, viewport: viewport, backingScale: backingScale) }
+    }
+
+    mutating func imageDidLoad(image: NSSize, viewport: NSSize, backingScale: CGFloat,
+                               preservingManualMagnification: Bool) {
+        if preservingManualMagnification && mode == .manual { return }
+        fit(image: image, viewport: viewport, backingScale: backingScale)
     }
 
     func presentationSize(image: NSSize, backingScale: CGFloat) -> NSSize {
@@ -334,25 +340,29 @@ final class ImagePreviewContentController: NSViewController {
         showLoading()
     }
 
-    func showLoading() {
+    func showLoading(preservingInspection: Bool = false) {
         image = nil
         imageView.image = nil
         imageView.frame = .zero
-        inspection = ImageInspectionState()
-        scrollView.magnification = 1
+        if !preservingInspection {
+            inspection = ImageInspectionState()
+            scrollView.magnification = 1
+        }
         setControlsEnabled(false)
         messageLabel.stringValue = ""
         messageLabel.isHidden = true
         spinner.startAnimation(nil)
     }
 
-    func show(image: DecodedPreviewImage) {
+    func show(image: DecodedPreviewImage, preservingInspection: Bool = false) {
         self.image = image
         spinner.stopAnimation(nil)
         messageLabel.isHidden = true
         imageView.image = NSImage(cgImage: image.cgImage, size: NSSize(width: image.cgImage.width, height: image.cgImage.height))
-        inspection.fit(image: image.pixelSize, viewport: scrollView.contentView.frame.size,
-                       backingScale: windowScale)
+        if !preservingInspection { inspection = ImageInspectionState() }
+        inspection.imageDidLoad(image: image.pixelSize, viewport: scrollView.contentView.frame.size,
+                                backingScale: windowScale,
+                                preservingManualMagnification: preservingInspection)
         updateDocumentSize()
         applyMagnification(anchor: nil)
         setControlsEnabled(true)
@@ -493,11 +503,10 @@ final class ImagePreviewContentController: NSViewController {
         }
     }
 
-    func handleMagnificationShortcut(characters: String, unmodifiedCharacters: String, shift: Bool) -> Bool {
+    func handleMagnificationShortcut(characters: String, unmodifiedCharacters: String) -> Bool {
         guard image != nil,
               let action = PreviewMagnificationShortcut.action(characters: characters,
-                                                               unmodifiedCharacters: unmodifiedCharacters,
-                                                               shift: shift) else { return false }
+                                                               unmodifiedCharacters: unmodifiedCharacters) else { return false }
         switch action {
         case .zoomIn: zoomIn()
         case .zoomOut: zoomOut()
@@ -580,8 +589,7 @@ final class ImagePreviewPanel: NSPanel {
         if modifiers.contains(.command), let contentController = contentViewController as? ImagePreviewContentController {
             if contentController.handle(keyCode: event.keyCode, command: true) ||
                 contentController.handleMagnificationShortcut(characters: event.characters ?? "",
-                                                              unmodifiedCharacters: event.charactersIgnoringModifiers ?? "",
-                                                              shift: modifiers.contains(.shift)) {
+                                                              unmodifiedCharacters: event.charactersIgnoringModifiers ?? "") {
                 return
             }
         }
@@ -628,13 +636,13 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         panel.contentViewController = contentController
     }
 
-    func present(url: URL) {
+    func present(url: URL, preservingInspection: Bool = false) {
         let isNewPreviewSession = state.presentation == .closed
         loadingTask?.cancel()
         let requestID = state.begin()
         currentURL = url
         panel.title = url.lastPathComponent
-        contentController.showLoading()
+        contentController.showLoading(preservingInspection: preservingInspection)
         if isNewPreviewSession { sizeAndCenterPanelForNewSession() }
         panel.makeKeyAndOrderFront(nil)
 
@@ -650,7 +658,9 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             guard let self, self.state.activeRequestID == requestID else { return }
             switch result {
             case .success(let image):
-                if self.state.showImage(for: requestID) { self.contentController.show(image: image) }
+                if self.state.showImage(for: requestID) {
+                    self.contentController.show(image: image, preservingInspection: preservingInspection)
+                }
             case .failure(let error):
                 guard !(error is CancellationError), self.state.showError(for: requestID) else { return }
                 self.contentController.show(error: error)
@@ -680,7 +690,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private func navigateImage(_ direction: PreviewImageNavigationDirection) {
         guard let currentURL, let nextURL = owner?.adjacentPreviewImage(to: currentURL, direction: direction) else { return }
-        present(url: nextURL)
+        present(url: nextURL, preservingInspection: true)
     }
 
     func windowDidChangeBackingProperties(_ notification: Notification) {

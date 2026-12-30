@@ -31,13 +31,32 @@ import UniformTypeIdentifiers
     #expect(ImagePreviewEligibility.isEligible(link))
 }
 
-@Test func previewKeyboardMagnificationShortcutsRecognizePlusAndAcuteAccent() {
-    #expect(PreviewMagnificationShortcut.action(characters: "+", unmodifiedCharacters: "=", shift: true) == .zoomIn)
-    #expect(PreviewMagnificationShortcut.action(characters: "=", unmodifiedCharacters: "=", shift: true) == .zoomIn)
-    #expect(PreviewMagnificationShortcut.action(characters: "´", unmodifiedCharacters: "´", shift: false) == .zoomOut)
-    #expect(PreviewMagnificationShortcut.action(characters: "", unmodifiedCharacters: "´", shift: false) == .zoomOut)
-    #expect(PreviewMagnificationShortcut.action(characters: "`", unmodifiedCharacters: "`", shift: false) == .zoomOut)
-    #expect(PreviewMagnificationShortcut.action(characters: "-", unmodifiedCharacters: "-", shift: false) == nil)
+@Test func previewKeyboardMagnificationShortcutsRecognizeSwedishCharacters() {
+    #expect(PreviewMagnificationShortcut.action(characters: "ö", unmodifiedCharacters: "ö") == .zoomIn)
+    #expect(PreviewMagnificationShortcut.action(characters: "Ö", unmodifiedCharacters: "ö") == .zoomIn)
+    #expect(PreviewMagnificationShortcut.action(characters: "ä", unmodifiedCharacters: "ä") == .zoomOut)
+    #expect(PreviewMagnificationShortcut.action(characters: "", unmodifiedCharacters: "ä") == .zoomOut)
+    #expect(PreviewMagnificationShortcut.action(characters: "´", unmodifiedCharacters: "´") == nil)
+    #expect(PreviewMagnificationShortcut.action(characters: "+", unmodifiedCharacters: "=") == nil)
+}
+
+@Test func manualMagnificationPersistsAcrossImageNavigationButFitRecalculates() {
+    var state = ImageInspectionState()
+    state.imageDidLoad(image: NSSize(width: 4000, height: 3000), viewport: NSSize(width: 800, height: 600),
+                       backingScale: 2, preservingManualMagnification: false)
+    #expect(state.mode == .fit)
+    #expect(state.magnification == 0.4)
+
+    state.setManual(1.5)
+    state.imageDidLoad(image: NSSize(width: 1000, height: 500), viewport: NSSize(width: 800, height: 600),
+                       backingScale: 2, preservingManualMagnification: true)
+    #expect(state.mode == .manual)
+    #expect(state.magnification == 1.5)
+
+    state.imageDidLoad(image: NSSize(width: 1000, height: 500), viewport: NSSize(width: 800, height: 600),
+                       backingScale: 2, preservingManualMagnification: false)
+    #expect(state.mode == .fit)
+    #expect(state.magnification == 1.6)
 }
 
 @Test func previewImageNavigationSkipsUnsupportedItemsAndStopsAtFolderEdges() throws {
