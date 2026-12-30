@@ -433,6 +433,52 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(!state.canApply(requestID: second))
 }
 
+@Test @MainActor func initialPresentationBudgetCompletesOnceForMetadataFallbackDismissalAndSupersession() {
+    #expect(PreviewInitialSizingState.presentationBudget == .milliseconds(75))
+    let start = ContinuousClock.now
+    var state = PreviewInitialSizingState()
+    let fast = UUID()
+    state.begin(requestID: fast, at: start)
+    #expect(state.isPresentationPending)
+    #expect(state.canApplyAdaptiveFrame(requestID: fast, at: start.advanced(by: .milliseconds(74))))
+    #expect(!state.canApplyAdaptiveFrame(requestID: fast, at: start.advanced(by: .milliseconds(75))))
+    let fastCompletion = state.complete(requestID: fast)
+    #expect(fastCompletion)
+    #expect(!state.isPresentationPending)
+    #expect(!state.canApply(requestID: fast))
+    let duplicateFastCompletion = state.complete(requestID: fast)
+    #expect(!duplicateFastCompletion)
+
+    let timeout = UUID()
+    state.begin(requestID: timeout)
+    let timeoutFallback = state.complete(requestID: timeout)
+    #expect(timeoutFallback)
+    #expect(!state.canApply(requestID: timeout))
+
+    let failed = UUID()
+    state.begin(requestID: failed)
+    let failedFallback = state.complete(requestID: failed)
+    let duplicateFailureFallback = state.complete(requestID: failed)
+    #expect(failedFallback)
+    #expect(!duplicateFailureFallback)
+
+    let dismissed = UUID()
+    state.begin(requestID: dismissed)
+    state.invalidate()
+    #expect(!state.isPresentationPending)
+    let dismissedCompletion = state.complete(requestID: dismissed)
+    #expect(!dismissedCompletion)
+
+    let obsolete = UUID()
+    let current = UUID()
+    state.begin(requestID: obsolete)
+    state.begin(requestID: current)
+    let obsoleteCompletion = state.complete(requestID: obsolete)
+    let currentCompletion = state.complete(requestID: current)
+    #expect(!obsoleteCompletion)
+    #expect(currentCompletion)
+}
+
 @Test func fullscreenTransitionsRestoreOrDismissWithoutObsoleteSessions() {
     var state = PreviewFullscreenState()
     let windowedDismissalWasDeferred = state.requestDismissal()
@@ -1018,6 +1064,7 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
 @Test func imageLoadingCoordinatorHoldsDecodeSlotUntilCancelledWorkReturnsAndKeepsOnlyLatestPendingRequest() async throws {
     let gate = DecodeTestGate()
     let calls = DecodeCallProbe()
+    let firstEvents = LoadingEventProbe()
     let image = try makeSyntheticPreviewImage(width: 64, height: 32)
     let backend = ImageLoadingBackend(
         geometry: { url in
@@ -1034,8 +1081,13 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let root = URL(fileURLWithPath: "/tmp/progressive-coordinator")
     let firstID = UUID()
-    await coordinator.submit(id: firstID, sequence: 1, url: root.appendingPathComponent("first.png")) { _, _ in }
+    await coordinator.submit(id: firstID, sequence: 1, url: root.appendingPathComponent("first.png")) { resultID, event in
+        firstEvents.record(resultID: resultID, event: event)
+    }
     await gate.waitUntilStarted()
+    let eventsBeforeDecodeCompletes = firstEvents.snapshot()
+    #expect(eventsBeforeDecodeCompletes.contains { $0.0 == firstID && isMetadata($0.1) })
+    #expect(!eventsBeforeDecodeCompletes.contains { $0.0 == firstID && isAnyRepresentation($0.1) })
 
     let obsoleteID = UUID()
     await coordinator.submit(id: obsoleteID, sequence: 2, url: root.appendingPathComponent("obsolete.png")) { _, _ in }
@@ -1176,6 +1228,11 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
 
 private func isAnyRepresentation(_ event: ImageLoadingEvent) -> Bool {
     if case .representation = event { return true }
+    return false
+}
+
+private func isMetadata(_ event: ImageLoadingEvent) -> Bool {
+    if case .metadata = event { return true }
     return false
 }
 

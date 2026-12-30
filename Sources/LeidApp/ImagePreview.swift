@@ -81,25 +81,49 @@ enum PreviewMagnificationShortcut: Equatable {
 }
 
 struct PreviewInitialSizingState: Equatable {
+    static let presentationBudget = Duration.milliseconds(75)
+
     private(set) var requestID: UUID?
     private(set) var completed = false
     private(set) var userChangedWindow = false
+    private(set) var isPresentationPending = false
+    private(set) var presentationDeadline: ContinuousClock.Instant?
 
-    mutating func begin(requestID: UUID) {
+    mutating func begin(requestID: UUID, at now: ContinuousClock.Instant = .now) {
         self.requestID = requestID
         completed = false
         userChangedWindow = false
+        isPresentationPending = true
+        presentationDeadline = now.advanced(by: Self.presentationBudget)
     }
 
-    mutating func invalidate() { requestID = nil }
-    mutating func userDidChangeWindow() { userChangedWindow = true; requestID = nil }
-    mutating func complete(requestID: UUID) {
-        guard canApply(requestID: requestID) else { return }
+    mutating func invalidate() {
+        requestID = nil
+        isPresentationPending = false
+        presentationDeadline = nil
+    }
+    mutating func userDidChangeWindow() {
+        userChangedWindow = true
+        requestID = nil
+        isPresentationPending = false
+        presentationDeadline = nil
+    }
+    @discardableResult
+    mutating func complete(requestID: UUID) -> Bool {
+        guard canApply(requestID: requestID) else { return false }
         completed = true
         self.requestID = nil
+        isPresentationPending = false
+        presentationDeadline = nil
+        return true
     }
     func canApply(requestID: UUID) -> Bool {
-        self.requestID == requestID && !completed && !userChangedWindow
+        self.requestID == requestID && isPresentationPending && !completed && !userChangedWindow
+    }
+
+    func canApplyAdaptiveFrame(requestID: UUID, at now: ContinuousClock.Instant = .now) -> Bool {
+        guard canApply(requestID: requestID), let presentationDeadline else { return false }
+        return now < presentationDeadline
     }
 }
 
@@ -1002,6 +1026,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var currentURL: URL?
     private var activeSubmissionSequence: UInt64?
     private var initialSizing = PreviewInitialSizingState()
+    private var presentationBudgetTask: Task<Void, Never>?
     private var isApplyingInitialFrame = false
     private var windowedInspection: WindowedInspectionSnapshot?
     private var fullscreenInspection: WindowedInspectionSnapshot?
@@ -1035,6 +1060,10 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func present(url: URL, preservingInspection: Bool = false) {
+        if initialSizing.isPresentationPending {
+            dismiss()
+            return
+        }
         let isNewPreviewSession = state.presentation == .closed
         attachment.establishBrowserContext()
         let effectivePreservation = preservingInspection ||
@@ -1056,24 +1085,28 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         panel.title = url.lastPathComponent
         contentController.showLoading(preservingInspection: effectivePreservation)
         if isNewPreviewSession { sizeAndCenterPanelForNewSession() }
-        panel.makeKeyAndOrderFront(nil)
         Task { [weak self, coordinator] in
             await coordinator.submit(id: requestID, sequence: sequence, url: url) { [weak self] resultID, event in
                 self?.receive(event, requestID: resultID)
             }
         }
+        if isNewPreviewSession {
+            startPresentationBudget(for: requestID)
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+        }
     }
 
     func detachFromBrowser() {
         attachment.detach()
-        initialSizing.invalidate()
+        if !initialSizing.isPresentationPending { initialSizing.invalidate() }
     }
 
     private func receive(_ event: ImageLoadingEvent, requestID: UUID) {
         guard state.activeRequestID == requestID else { return }
         switch event {
         case .metadata(let geometry):
-            applyAdaptiveSizing(geometry, requestID: requestID)
+            presentInitialPanel(requestID: requestID, geometry: geometry)
         case .representation(let representation, let status):
             guard state.showImage(for: requestID) else { return }
             if representation.quality == .reduced || representation.quality == .full {
@@ -1082,6 +1115,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
                 logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality == .full ? "full" : "reduced", privacy: .public)")
             }
         case .failure(let message):
+            presentInitialPanel(requestID: requestID, geometry: nil)
             guard state.showError(for: requestID) else { return }
             logger.error("initial_representation_failed id=\(requestID.uuidString, privacy: .public)")
             contentController.show(error: NSError(domain: "Leid.ImagePreview", code: 1,
@@ -1095,6 +1129,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let sequence = activeSubmissionSequence
         state.dismiss()
         activeSubmissionSequence = nil
+        presentationBudgetTask?.cancel()
+        presentationBudgetTask = nil
         initialSizing.invalidate()
         if let requestID, let sequence { Task { await coordinator.cancel(id: requestID, sequence: sequence) } }
         currentURL = nil
@@ -1107,6 +1143,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let sequence = activeSubmissionSequence
         state.dismiss()
         activeSubmissionSequence = nil
+        presentationBudgetTask?.cancel()
+        presentationBudgetTask = nil
         initialSizing.invalidate()
         if let requestID, let sequence { Task { await coordinator.cancel(id: requestID, sequence: sequence) } }
         currentURL = nil
@@ -1122,17 +1160,37 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         present(url: nextURL, preservingInspection: true)
     }
 
-    private func applyAdaptiveSizing(_ geometry: PreviewImageGeometry, requestID: UUID) {
-        guard initialSizing.canApply(requestID: requestID), state.activeRequestID == requestID,
-              !panel.styleMask.contains(.fullScreen), let visibleFrame = targetVisibleFrame() else { return }
-        initialSizing.complete(requestID: requestID)
-        let screen = targetScreen()
-        let frame = PreviewAdaptiveSizing.frame(imagePixelSize: geometry.pixelSize,
-                                                backingScale: screen?.backingScaleFactor ?? 1,
-                                                visibleFrame: visibleFrame)
-        isApplyingInitialFrame = true
-        panel.setFrame(frame, display: true, animate: false)
-        isApplyingInitialFrame = false
+    private func startPresentationBudget(for requestID: UUID) {
+        presentationBudgetTask?.cancel()
+        guard let deadline = initialSizing.presentationDeadline else { return }
+        presentationBudgetTask = Task { [weak self] in
+            do {
+                try await ContinuousClock().sleep(until: deadline)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.presentInitialPanel(requestID: requestID, geometry: nil)
+        }
+    }
+
+    private func presentInitialPanel(requestID: UUID, geometry: PreviewImageGeometry?) {
+        guard state.activeRequestID == requestID,
+              initialSizing.canApply(requestID: requestID) else { return }
+        if let geometry, initialSizing.canApplyAdaptiveFrame(requestID: requestID),
+           !panel.styleMask.contains(.fullScreen), let visibleFrame = targetVisibleFrame() {
+            let screen = targetScreen()
+            let frame = PreviewAdaptiveSizing.frame(imagePixelSize: geometry.pixelSize,
+                                                    backingScale: screen?.backingScaleFactor ?? 1,
+                                                    visibleFrame: visibleFrame)
+            isApplyingInitialFrame = true
+            panel.setFrame(frame, display: false, animate: false)
+            isApplyingInitialFrame = false
+        }
+        guard initialSizing.complete(requestID: requestID) else { return }
+        presentationBudgetTask?.cancel()
+        presentationBudgetTask = nil
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private func targetScreen() -> NSScreen? {
