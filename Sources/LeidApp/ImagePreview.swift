@@ -21,6 +21,34 @@ enum ImagePreviewEligibility {
 
 enum PreviewImageNavigationDirection: Equatable { case previous, next }
 
+enum PreviewArrowOperation: Equatable {
+    case previousImage
+    case nextImage
+    case pan(dx: CGFloat, dy: CGFloat)
+}
+
+enum PreviewArrowCommand {
+    static func operation(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> PreviewArrowOperation? {
+        let flags = modifiers.intersection(.deviceIndependentFlagsMask)
+        switch (keyCode, flags) {
+        case (123, []), (126, []): return .previousImage
+        case (124, []), (125, []): return .nextImage
+        case (123, [.option]): return .pan(dx: -0.1, dy: 0)
+        case (124, [.option]): return .pan(dx: 0.1, dy: 0)
+        case (126, [.option]): return .pan(dx: 0, dy: -0.1)
+        case (125, [.option]): return .pan(dx: 0, dy: 0.1)
+        default: return nil
+        }
+    }
+}
+
+enum PreviewResizePolicy {
+    static func isActualUserResize(liveResizeStarted: Bool, isFullscreen: Bool,
+                                   startSize: NSSize?, currentSize: NSSize) -> Bool {
+        liveResizeStarted && !isFullscreen && startSize.map { $0 != currentSize } == true
+    }
+}
+
 enum PreviewImageNavigation {
     static func imageURLs(in items: [FileItem]) -> [URL] {
         items.filter { !$0.isBrowsableDirectory && ImagePreviewEligibility.supportsImageExtension($0.url) }.map(\.url)
@@ -186,6 +214,12 @@ struct ImageInspectionState: Equatable {
     mutating func viewportChanged(image: NSSize, viewport: NSSize, backingScale: CGFloat) {
         if mode == .fit { fit(image: image, viewport: viewport, backingScale: backingScale) }
         else if mode == .naturalFit { naturalFit(image: image, viewport: viewport, backingScale: backingScale) }
+    }
+
+    mutating func userInitiatedResize(image: NSSize?, viewport: NSSize, backingScale: CGFloat) {
+        if mode == .naturalFit { mode = .fit }
+        guard mode == .fit, let image else { return }
+        fit(image: image, viewport: viewport, backingScale: backingScale)
     }
 
     mutating func imageDidLoad(image: NSSize, viewport: NSSize, backingScale: CGFloat,
@@ -525,6 +559,16 @@ final class ImagePreviewContentController: NSViewController {
 
     func backingScaleDidChange() { viewportChanged() }
 
+    func userInitiatedWindowResize() {
+        inspection.userInitiatedResize(image: sourcePixelSize,
+                                       viewport: scrollView.contentView.frame.size,
+                                       backingScale: windowScale)
+        lastViewportSize = scrollView.contentView.frame.size
+        lastBackingScale = windowScale
+        applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
+        updateControls()
+    }
+
     func previewWindowDidBecomeKey() {
         guard image != nil else { return }
         applyMagnification(anchor: nil)
@@ -747,13 +791,8 @@ final class ImagePreviewContentController: NSViewController {
             default: return false
             }
         }
-        if !command && !control && option && !modifiers.contains(.shift) {
-            if keyCode == 123 { return pan(dx: -0.1, dy: 0) }
-            if keyCode == 124 { return pan(dx: 0.1, dy: 0) }
-        }
-        if !command && !option && !control && !modifiers.contains(.shift) {
-            if keyCode == 126 { return pan(dx: 0, dy: -0.1) }
-            if keyCode == 125 { return pan(dx: 0, dy: 0.1) }
+        if case let .pan(dx, dy)? = PreviewArrowCommand.operation(keyCode: keyCode, modifiers: modifiers) {
+            return pan(dx: dx, dy: dy)
         }
         return false
     }
@@ -885,9 +924,21 @@ final class ImagePreviewPanel: NSPanel {
             else { dismissAction?() }
             return
         }
-        if modifiers.intersection([.command, .option, .control, .shift]).isEmpty {
-            if event.keyCode == 123 { navigateAction?(.previous); return }
-            if event.keyCode == 124 { navigateAction?(.next); return }
+        if let arrowOperation = PreviewArrowCommand.operation(keyCode: event.keyCode, modifiers: modifiers) {
+            switch arrowOperation {
+            case .previousImage: navigateAction?(.previous)
+            case .nextImage: navigateAction?(.next)
+            case .pan:
+                _ = (contentViewController as? ImagePreviewContentController)?.handle(
+                    keyCode: event.keyCode, modifiers: modifiers,
+                    characters: event.characters ?? "",
+                    unmodifiedCharacters: event.charactersIgnoringModifiers ?? "")
+            }
+            return
+        }
+        if [123, 124, 125, 126].contains(event.keyCode),
+           !modifiers.intersection([.command, .option, .control, .shift]).isEmpty {
+            return
         }
         super.keyDown(with: event)
     }
@@ -903,6 +954,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     private let logger = Logger(subsystem: "com.mafo02.leid", category: "ImagePreview")
+    private var liveResizeStartSize: NSSize?
     private weak var owner: BrowserViewController?
     private let coordinator: ImageLoadingCoordinator
     private let panel: ImagePreviewPanel
@@ -1064,13 +1116,28 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         if !isApplyingInitialFrame { initialSizing.userDidChangeWindow() }
     }
 
+    func windowWillStartLiveResize(_ notification: Notification) {
+        guard !panel.styleMask.contains(.fullScreen) else { return }
+        liveResizeStartSize = panel.frame.size
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        liveResizeStartSize = nil
+    }
+
     func windowDidResize(_ notification: Notification) {
         if !isApplyingInitialFrame && !panel.styleMask.contains(.fullScreen) {
             initialSizing.userDidChangeWindow()
         }
+        guard PreviewResizePolicy.isActualUserResize(liveResizeStarted: liveResizeStartSize != nil,
+                                                     isFullscreen: panel.styleMask.contains(.fullScreen),
+                                                     startSize: liveResizeStartSize,
+                                                     currentSize: panel.frame.size) else { return }
+        contentController.userInitiatedWindowResize()
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
+        liveResizeStartSize = nil
         fullscreenState.willEnter()
         initialSizing.invalidate()
         windowedInspection = contentController.inspectionSnapshot
@@ -1083,6 +1150,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func windowWillExitFullScreen(_ notification: Notification) {
+        liveResizeStartSize = nil
         fullscreenState.willExit()
         fullscreenInspection = contentController.inspectionSnapshot
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }

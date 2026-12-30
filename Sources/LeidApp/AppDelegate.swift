@@ -82,8 +82,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let previewMenuItem = NSMenuItem(title: "Preview", action: nil, keyEquivalent: "")
         let previewMenu = NSMenu(title: "Preview")
-        previewMenu.addItem(menuItem("Previous Image", action: #selector(ImagePreviewPanel.previousImage(_:)), key: "\u{F702}", modifiers: []))
-        previewMenu.addItem(menuItem("Next Image", action: #selector(ImagePreviewPanel.nextImage(_:)), key: "\u{F703}", modifiers: []))
+        previewMenu.addItem(menuItem("Previous Image (← / ↑)", action: #selector(ImagePreviewPanel.previousImage(_:)), key: "", modifiers: []))
+        previewMenu.addItem(menuItem("Next Image (→ / ↓)", action: #selector(ImagePreviewPanel.nextImage(_:)), key: "", modifiers: []))
+        let panHelpItem = NSMenuItem(title: "Pan with Option + Arrow Keys", action: nil, keyEquivalent: "")
+        panHelpItem.isEnabled = false
+        previewMenu.addItem(panHelpItem)
         previewMenu.addItem(.separator())
         previewMenu.addItem(menuItem("Natural Fit", action: #selector(ImagePreviewPanel.previewNaturalFit(_:)), key: "2"))
         previewMenu.addItem(menuItem("Fit to Viewport", action: #selector(ImagePreviewPanel.previewFit(_:)), key: "0"))

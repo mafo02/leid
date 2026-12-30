@@ -70,6 +70,116 @@ import UniformTypeIdentifiers
     #expect(state.magnification == 0.25)
 }
 
+@Test func resizePolicyOnlyAcceptsChangedWindowSizeDuringWindowedLiveResize() {
+    let start = NSSize(width: 800, height: 600)
+    #expect(!PreviewResizePolicy.isActualUserResize(liveResizeStarted: false, isFullscreen: false,
+                                                     startSize: start, currentSize: NSSize(width: 810, height: 610)))
+    #expect(!PreviewResizePolicy.isActualUserResize(liveResizeStarted: true, isFullscreen: false,
+                                                     startSize: start, currentSize: start))
+    #expect(!PreviewResizePolicy.isActualUserResize(liveResizeStarted: true, isFullscreen: true,
+                                                     startSize: start, currentSize: NSSize(width: 810, height: 610)))
+    #expect(PreviewResizePolicy.isActualUserResize(liveResizeStarted: true, isFullscreen: false,
+                                                    startSize: start, currentSize: NSSize(width: 810, height: 610)))
+}
+
+@Test func userResizeTransitionsNaturalFitToFitAndPreservesManualMagnification() {
+    let image = NSSize(width: 400, height: 300)
+    var state = ImageInspectionState()
+    state.naturalFit(image: image, viewport: NSSize(width: 800, height: 600), backingScale: 1)
+    #expect(state.mode == .naturalFit && state.magnification == 1)
+
+    state.userInitiatedResize(image: image, viewport: NSSize(width: 1200, height: 900), backingScale: 1)
+    #expect(state.mode == .fit)
+    #expect(state.magnification == 3)
+
+    state.userInitiatedResize(image: image, viewport: NSSize(width: 600, height: 450), backingScale: 1)
+    #expect(state.mode == .fit)
+    #expect(state.magnification == 1.5)
+
+    state.setManual(1)
+    state.userInitiatedResize(image: image, viewport: NSSize(width: 400, height: 300), backingScale: 1)
+    #expect(state.mode == .manual)
+    #expect(state.magnification == 1)
+
+    state.setManual(2.25)
+    state.userInitiatedResize(image: image, viewport: NSSize(width: 1600, height: 1200), backingScale: 1)
+    #expect(state.mode == .manual)
+    #expect(state.magnification == 2.25)
+}
+
+@Test @MainActor func resizeIntentBeforeImageDeliverySelectsFitAndUsesSourceGeometry() throws {
+    _ = NSApplication.shared
+    let reducedImage = try makeSyntheticPreviewImage(width: 100, height: 75)
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 900, height: 700))
+    controller.loadViewIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.userInitiatedWindowResize()
+    #expect(controller.inspectionSnapshot.mode == .fit)
+
+    controller.show(representation: ImageRepresentation(requestID: UUID(),
+                                                         sourcePixelSize: NSSize(width: 400, height: 300),
+                                                         image: reducedImage, quality: .reduced),
+                    status: .upgrading, preservingInspection: true)
+    let expected = expectedFitMagnification(source: NSSize(width: 400, height: 300),
+                                            viewport: controller.viewportSize,
+                                            backingScale: panel.backingScaleFactor, allowUpscale: true)
+    #expect(controller.inspectionSnapshot.mode == .fit)
+    #expect(abs(controller.currentMagnification - expected) < 0.0001)
+}
+
+@Test func previewArrowCommandsSeparateNavigationAndFourWayPanning() {
+    let none: NSEvent.ModifierFlags = []
+    let option: NSEvent.ModifierFlags = [.option]
+    #expect(PreviewArrowCommand.operation(keyCode: 123, modifiers: none) == .previousImage)
+    #expect(PreviewArrowCommand.operation(keyCode: 126, modifiers: none) == .previousImage)
+    #expect(PreviewArrowCommand.operation(keyCode: 124, modifiers: none) == .nextImage)
+    #expect(PreviewArrowCommand.operation(keyCode: 125, modifiers: none) == .nextImage)
+    #expect(PreviewArrowCommand.operation(keyCode: 123, modifiers: option) == .pan(dx: -0.1, dy: 0))
+    #expect(PreviewArrowCommand.operation(keyCode: 124, modifiers: option) == .pan(dx: 0.1, dy: 0))
+    #expect(PreviewArrowCommand.operation(keyCode: 126, modifiers: option) == .pan(dx: 0, dy: -0.1))
+    #expect(PreviewArrowCommand.operation(keyCode: 125, modifiers: option) == .pan(dx: 0, dy: 0.1))
+    for modifiers: NSEvent.ModifierFlags in [[.command], [.shift], [.control], [.option, .shift], [.command, .option]] {
+        for keyCode: UInt16 in [123, 124, 125, 126] {
+            #expect(PreviewArrowCommand.operation(keyCode: keyCode, modifiers: modifiers) == nil)
+        }
+    }
+}
+
+@Test @MainActor func previewPanelRoutesArrowKeysWithoutModifiedNavigationFallback() {
+    _ = NSApplication.shared
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    var navigations: [PreviewImageNavigationDirection] = []
+    panel.navigateAction = { navigations.append($0) }
+    func send(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                     timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                     characters: "", charactersIgnoringModifiers: "",
+                                     isARepeat: false, keyCode: keyCode)!
+        panel.keyDown(with: event)
+    }
+
+    send(123)
+    send(126)
+    send(124)
+    send(125)
+    #expect(navigations == [.previous, .previous, .next, .next])
+
+    navigations.removeAll()
+    for keyCode: UInt16 in [123, 124, 125, 126] { send(keyCode, modifiers: [.option]) }
+    for keyCode: UInt16 in [123, 124, 125, 126] { send(keyCode, modifiers: [.shift]) }
+    #expect(navigations.isEmpty)
+}
+
 @Test func previewImageNavigationSkipsUnsupportedItemsAndStopsAtFolderEdges() throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -725,7 +835,7 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
     #expect(contentController.handle(keyCode: 126, modifiers: [.command], characters: "", unmodifiedCharacters: ""))
     #expect(!contentController.handle(keyCode: 126, modifiers: [.command, .shift], characters: "", unmodifiedCharacters: ""))
     #expect(contentController.handle(keyCode: 123, modifiers: [.option], characters: "", unmodifiedCharacters: ""))
-    #expect(contentController.handle(keyCode: 126, modifiers: [], characters: "", unmodifiedCharacters: ""))
+    #expect(!contentController.handle(keyCode: 126, modifiers: [], characters: "", unmodifiedCharacters: ""))
 
     #expect(contentController.handle(keyCode: 18, command: true))
     #expect(contentController.handle(keyCode: 126, command: true))
