@@ -133,6 +133,7 @@ struct PreviewFullscreenState: Equatable {
     private(set) var phase: PreviewFullscreenPhase = .windowed
     private(set) var dismissalPending = false
     var shouldHidePanelOnDeactivate: Bool { phase == .windowed }
+    var shouldPromotePreviewToMain: Bool { phase != .windowed }
 
     mutating func willEnter() { phase = .entering }
     mutating func didEnter() { phase = .fullscreen }
@@ -1014,13 +1015,18 @@ private final class PreviewBackgroundView: NSView {
 @MainActor
 final class ImagePreviewPanel: NSPanel {
     static let previewCollectionBehavior: NSWindow.CollectionBehavior = [.fullScreenPrimary]
+    private var allowsMainWindowRole = false
 
     var dismissAction: (() -> Void)?
     var navigateAction: ((PreviewImageNavigationDirection) -> Void)?
     var toggleFullscreenAction: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+    override var canBecomeMain: Bool { allowsMainWindowRole }
+
+    func setFullscreenMainWindowRole(_ active: Bool) {
+        allowsMainWindowRole = active
+    }
 
     @objc func previousImage(_ sender: Any?) { navigateAction?(.previous) }
     @objc func nextImage(_ sender: Any?) { navigateAction?(.next) }
@@ -1283,6 +1289,10 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private func toggleFullscreen() {
         guard state.presentation != .closed else { return }
+        if fullscreenState.phase == .windowed && !panel.styleMask.contains(.fullScreen) {
+            panel.setFullscreenMainWindowRole(true)
+            panel.makeMain()
+        }
         panel.toggleFullScreen(nil)
     }
 
@@ -1317,6 +1327,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         liveResizeStartAnchor = nil
         fullscreenState.willEnter()
         panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
+        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
+        panel.makeMain()
         initialSizing.invalidate()
         windowedInspection = contentController.inspectionSnapshot
         contentController.fullscreenPresentationWillBegin()
@@ -1347,6 +1359,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.didExit()
         panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
+        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
         if shouldDismiss {
             dismiss()
         } else {
@@ -1358,6 +1371,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         contentController.fullscreenPresentationDidCancel()
         let shouldDismiss = fullscreenState.didExit()
         panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
+        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
         windowedInspection = nil
         fullscreenInspection = nil
@@ -1368,6 +1382,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.exitFailed()
         panel.hidesOnDeactivate = fullscreenState.shouldHidePanelOnDeactivate
+        panel.setFullscreenMainWindowRole(fullscreenState.shouldPromotePreviewToMain)
         if shouldDismiss { dismiss() }
     }
 

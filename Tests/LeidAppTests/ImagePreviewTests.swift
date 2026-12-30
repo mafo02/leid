@@ -685,9 +685,11 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let windowedDismissalWasDeferred = state.requestDismissal()
     #expect(!windowedDismissalWasDeferred)
     #expect(state.shouldHidePanelOnDeactivate)
+    #expect(!state.shouldPromotePreviewToMain)
     state.willEnter()
     #expect(state.phase == .entering)
     #expect(!state.shouldHidePanelOnDeactivate)
+    #expect(state.shouldPromotePreviewToMain)
     let enteringDismissalWasDeferred = state.requestDismissal()
     #expect(enteringDismissalWasDeferred)
     state.didEnter()
@@ -699,6 +701,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(dismissalAfterExit)
     #expect(state.phase == .windowed && !state.dismissalPending)
     #expect(state.shouldHidePanelOnDeactivate)
+    #expect(!state.shouldPromotePreviewToMain)
 
     state.willEnter()
     state.didEnter()
@@ -713,6 +716,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let failedExitHasPendingDismissal = state.exitFailed()
     #expect(!failedExitHasPendingDismissal)
     #expect(state.phase == .fullscreen)
+    #expect(state.shouldPromotePreviewToMain)
 }
 
 @Test func naturalFitNeverUpscalesAndRecalculatesAfterViewportChanges() {
@@ -932,6 +936,11 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     defer { panel.close() }
+    #expect(!panel.canBecomeMain)
+    panel.setFullscreenMainWindowRole(true)
+    #expect(panel.canBecomeMain)
+    panel.setFullscreenMainWindowRole(false)
+    #expect(!panel.canBecomeMain)
     let controller = ImagePreviewContentController()
     panel.contentViewController = controller
     panel.setContentSize(NSSize(width: 500, height: 400))
