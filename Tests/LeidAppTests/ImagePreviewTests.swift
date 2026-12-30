@@ -615,9 +615,9 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(controller.inspectionSnapshot == windowed)
 }
 
-@Test @MainActor func fullscreenCompletionRefitsToFinalViewportWithoutOverridingManualMode() throws {
+@Test @MainActor func fullscreenCompletionFitsSmallImagesToFinalViewportWithoutOverridingManualMode() throws {
     _ = NSApplication.shared
-    let image = try makeSyntheticPreviewImage(width: 2400, height: 1600)
+    let image = try makeSyntheticPreviewImage(width: 240, height: 160)
     let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     defer { panel.close() }
@@ -628,24 +628,22 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     panel.makeKeyAndOrderFront(nil)
     panel.contentView?.layoutSubtreeIfNeeded()
     controller.show(image: image)
-    controller.activateNaturalFit()
+    controller.activateFullscreenFit()
     let smallViewportMagnification = controller.currentMagnification
 
     panel.setContentSize(NSSize(width: 1200, height: 900))
-    panel.contentView?.layoutSubtreeIfNeeded()
     controller.fullscreenPresentationDidChange()
     let fullscreenFit = expectedFitMagnification(source: image.pixelSize,
                                                  viewport: controller.viewportSize,
                                                  backingScale: panel.backingScaleFactor,
-                                                 allowUpscale: false)
-    #expect(controller.inspectionSnapshot.mode == .naturalFit)
+                                                 allowUpscale: true)
+    #expect(controller.inspectionSnapshot.mode == .fit)
     #expect(controller.currentMagnification >= smallViewportMagnification)
     #expect(abs(controller.currentMagnification - fullscreenFit) < 0.0001)
 
     #expect(controller.handle(keyCode: 18, command: true))
     let manualMagnification = controller.currentMagnification
     panel.setContentSize(NSSize(width: 800, height: 600))
-    panel.contentView?.layoutSubtreeIfNeeded()
     controller.fullscreenPresentationDidChange()
     #expect(controller.inspectionSnapshot.mode == .manual)
     #expect(controller.currentMagnification == manualMagnification)
