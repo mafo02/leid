@@ -6,7 +6,8 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private let homeDirectory = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
     private var browserState: BrowserState
     private var history: NavigationHistory { browserState.history }
-    private var sortState = BrowserSortState()
+    private let sortPreferenceStore = SortPreferenceStore()
+    private var sortState: BrowserSortState
     private var items: [FileItem] = []
     private var selectedURLs: Set<URL> { browserState.selectedURLs }
     private var showsHiddenItems: Bool { browserState.showsHiddenItems }
@@ -32,6 +33,8 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
 
     init() {
         browserState = BrowserState(current: homeDirectory)
+        let preference = sortPreferenceStore.load()
+        sortState = BrowserSortState(column: preference.column, ascending: preference.ascending)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -177,7 +180,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
         nameColumn.sortDescriptorPrototype = NSSortDescriptor(key: BrowserSortColumn.name.rawValue, ascending: true)
         sizeColumn.sortDescriptorPrototype = NSSortDescriptor(key: BrowserSortColumn.size.rawValue, ascending: true)
         modifiedColumn.sortDescriptorPrototype = NSSortDescriptor(key: BrowserSortColumn.modified.rawValue, ascending: true)
-        tableView.sortDescriptors = [NSSortDescriptor(key: BrowserSortColumn.name.rawValue, ascending: true)]
+        tableView.sortDescriptors = [NSSortDescriptor(key: sortState.column.rawValue, ascending: sortState.ascending)]
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
     }
 
@@ -185,7 +188,9 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard let descriptor = tableView.sortDescriptors.first else { return }
+        let oldPreference = sortState.preference
         sortState.update(columnKey: descriptor.key, ascending: descriptor.ascending)
+        if oldPreference != sortState.preference { sortPreferenceStore.save(sortState.preference) }
         updateSortedItems()
         reloadAndRestoreSelection()
     }
@@ -379,6 +384,10 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
             case .success(let snapshot):
                 guard self.browserState.commit(snapshot, for: request.id) else { return }
                 self.updateSortedItems()
+                if request.selectsFirstItem,
+                   let first = BrowserSelection.firstVisibleURL(in: snapshot.items, sortedBy: self.sortState) {
+                    self.browserState.updateSelection([first])
+                }
                 self.spinner.stopAnimation(nil)
                 self.reloadAndRestoreSelection()
                 self.locationLabel.stringValue = self.history.current.path
@@ -431,6 +440,13 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func adjacentPreviewImage(to url: URL, direction: PreviewImageNavigationDirection) -> URL? {
         PreviewImageNavigation.adjacentImage(in: items, currentURL: url, direction: direction)
+    }
+
+    func previewDidNavigate(to url: URL) {
+        guard items.contains(where: { sameFileLocation($0.url, url) }) else { return }
+        browserState.updateSelection([url])
+        reloadAndRestoreSelection()
+        updateStatus()
     }
 
     func previewDidDismiss(_ controller: ImagePreviewController) {

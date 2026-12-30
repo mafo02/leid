@@ -26,7 +26,8 @@ Leið is a native macOS filesystem browser. It opens in your home directory and 
 | Command-A | Select all table rows, or select path text while editing |
 | Escape | Cancel path editing |
 | Space | Preview one selected JPEG or PNG in the browser table |
-| Space / Escape | Dismiss the image preview while its panel has focus |
+| Space | Dismiss the image preview while its panel has focus |
+| Escape | Exit fullscreen, or dismiss the windowed preview |
 
 ## Build, launch, and test
 
@@ -43,16 +44,16 @@ The application bundle is created at `build/Leið.app`. `./scripts/run.sh` expec
 
 ## Image preview
 
-Select one `.jpg`, `.jpeg`, or `.png` file and press **Space** in the browser table. Extensions are matched without regard to case. The floating preview panel opens fitted to its viewport; press **Space** or **Escape**, or use its close control, to return to the browser. Space keeps its normal text entry behaviour while the location field is being edited. Full-resolution JPEG and PNG decoding is asynchronous and supports readable symbolic links.
+Select one `.jpg`, `.jpeg`, or `.png` file and press **Space** in the browser table. Extensions are matched without regard to case. The preview appears promptly with a loading state. Orientation-corrected image metadata then sizes the window to the image's 1:1 logical size when it fits; larger images use the available windowed screen area. Moving or resizing the provisional window cancels automatic sizing. Image assignment, zoom and navigation never resize the panel. Press **Space** or **Command-W**, or use its close control, to dismiss. Space keeps its normal text entry behaviour while the location field is being edited. Full-resolution JPEG and PNG decoding is asynchronous and supports readable symbolic links.
 
-Click the **Name**, **Size**, or **Modified** column header to sort by that value. Click the same header again to reverse the order. Directories remain grouped before files, and the current selection stays with its file while rows move.
+Click the **Name**, **Size**, or **Modified** column header to sort by that value. Click the same header again to reverse the order. Directories remain grouped before files, and the current selection stays with its file while rows move. The application-wide sort column and direction persist across launches; new directory navigation selects the first visible item in the effective order.
 
-Use the green titlebar button to toggle the preview into and out of macOS fullscreen. The viewport adapts to the fullscreen size. Use **Command-0** to fit the image, **Command-1** for pixel-accurate 1:1, **Command-ö** to zoom in, and **Command-ä** to zoom out by 25%. **Command-Up/Down** also zooms by the same steps. Left and right arrows show the previous and next supported image in the current folder without changing browser selection. Manual magnification is preserved while switching images in the open preview; fit mode refits each image. Pinch to zoom, scroll or drag to pan, and double-click to toggle between fit and 1:1. The control strip shows the current backing-pixel-relative magnification. Supported magnification is 1% to 1600%, with lower fit values permitted for exceptionally large images. At 100%, each source pixel maps to one display backing pixel, so a 2x Retina display uses half as many logical points per source pixel as a 1x display.
+The preview starts in **Natural Fit**: it shows the whole image, never enlarging beyond 100%. **Fit to Viewport** can enlarge small images. The green titlebar button or **Control-Command-F** toggles native macOS fullscreen; fullscreen uses natural fit and Escape exits fullscreen. Use **Command-2** for Natural Fit, **Command-0** for Fit to Viewport, and **Command-1** for pixel-accurate 1:1. **Command-Up/Down**, **Command-ö/ä**, and the zoom controls zoom in or out by 25%. Left and right arrows show the previous and next supported image in the current folder's visible sort order and synchronise browser selection. Manual magnification is preserved while switching images in the open preview; automatic modes recalculate for each image. Up and Down pan vertically; Option-Left and Option-Right pan horizontally. Pinch to zoom, drag to pan, and double-click to switch between manual 1:1 and Natural Fit. The compact controls and Preview menu expose fit, natural fit, 1:1, navigation and fullscreen. The indicator shows the current backing-pixel-relative magnification and its automatic mode. Supported magnification is 1% to 1600%, with lower automatic fit values permitted for exceptionally large images. At 100%, each source pixel maps to one display backing pixel, so a 2x Retina display uses half as many logical points per source pixel as a 1x display.
 
-JPEG and PNG are supported. Full-resolution decode is currently limited to an estimated 512 MiB of 32-bit pixel storage; larger images show an in-panel error. Progressive loading, RAW formats, animated image playback, and zoom persistence between preview sessions are not supported. Invalid image content is shown as an in-panel error.
+JPEG and PNG are supported. Full-resolution decode is currently limited to an estimated 512 MiB of 32-bit pixel storage; larger images show an in-panel error. Progressive loading, RAW formats, animated image playback and zoom persistence between preview sessions are not supported. Invalid image content is shown as an in-panel error. Physical pixel-accuracy verification is deferred; results depend on display configuration and suitable reference material.
 
 ## Current limitations
 
-Leið remains read-only. It does not provide file operations, recursive search, filtering, sorting controls, tabs, or persistent preferences. Hidden-file visibility and navigation history last only for the current application session.
+Leið remains read-only. It does not provide file operations, recursive search, filtering or tabs. Sort preferences persist application-wide; hidden-file visibility and navigation history last only for the current application session.
 
 See the [product vision](docs/vision.md), [M0 specification](docs/milestones/M0.md), and [M1 specification](docs/milestones/M1.md).

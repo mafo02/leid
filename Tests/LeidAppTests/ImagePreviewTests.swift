@@ -44,7 +44,7 @@ import UniformTypeIdentifiers
     var state = ImageInspectionState()
     state.imageDidLoad(image: NSSize(width: 4000, height: 3000), viewport: NSSize(width: 800, height: 600),
                        backingScale: 2, preservingManualMagnification: false)
-    #expect(state.mode == .fit)
+    #expect(state.mode == .naturalFit)
     #expect(state.magnification == 0.4)
 
     state.setManual(1.5)
@@ -55,8 +55,8 @@ import UniformTypeIdentifiers
 
     state.imageDidLoad(image: NSSize(width: 1000, height: 500), viewport: NSSize(width: 800, height: 600),
                        backingScale: 2, preservingManualMagnification: false)
-    #expect(state.mode == .fit)
-    #expect(state.magnification == 1.6)
+    #expect(state.mode == .naturalFit)
+    #expect(state.magnification == 1)
 }
 
 @Test func previewImageNavigationSkipsUnsupportedItemsAndStopsAtFolderEdges() throws {
@@ -123,7 +123,131 @@ import UniformTypeIdentifiers
     let orientedImage = try await Task.detached { try ImageLoader.load(oriented) }.value
     let transparentImage = try await Task.detached { try ImageLoader.load(transparent) }.value
     #expect(orientedImage.pixelSize == NSSize(width: 40, height: 60))
+    #expect(try ImageLoader.geometry(oriented).pixelSize == NSSize(width: 40, height: 60))
     #expect(transparentImage.cgImage.alphaInfo != .none && transparentImage.cgImage.alphaInfo != .noneSkipFirst && transparentImage.cgImage.alphaInfo != .noneSkipLast)
+}
+
+@Test func adaptivePreviewSizingUsesNaturalPixelsOrVisibleFrame() {
+    let visible = NSRect(x: -1600, y: 80, width: 1440, height: 860)
+    let smallAtTwoX = PreviewAdaptiveSizing.frame(imagePixelSize: NSSize(width: 800, height: 600), backingScale: 2, visibleFrame: visible)
+    #expect(smallAtTwoX.size == NSSize(width: 424, height: 372))
+    #expect(smallAtTwoX.midX == visible.midX && smallAtTwoX.midY == visible.midY)
+    let largePortrait = PreviewAdaptiveSizing.frame(imagePixelSize: NSSize(width: 4000, height: 6000), backingScale: 2, visibleFrame: visible)
+    #expect(largePortrait == visible)
+    let oneAxisOverflow = PreviewAdaptiveSizing.frame(imagePixelSize: NSSize(width: 400, height: 1800), backingScale: 2, visibleFrame: visible)
+    #expect(oneAxisOverflow == visible)
+    let minimum = PreviewAdaptiveSizing.frame(imagePixelSize: NSSize(width: 80, height: 80), backingScale: 2,
+                                               visibleFrame: NSRect(x: 0, y: 0, width: 280, height: 200))
+    #expect(minimum == NSRect(x: 0, y: 0, width: 280, height: 200))
+}
+
+@Test func initialSizingLifecycleRejectsObsoleteAndUserSupersededMetadata() {
+    var state = PreviewInitialSizingState()
+    let first = UUID()
+    let second = UUID()
+    state.begin(requestID: first)
+    state.begin(requestID: second)
+    #expect(!state.canApply(requestID: first))
+    #expect(state.canApply(requestID: second))
+    state.complete(requestID: second)
+    #expect(!state.canApply(requestID: second))
+
+    state.begin(requestID: first)
+    state.userDidChangeWindow()
+    #expect(!state.canApply(requestID: first))
+    state.begin(requestID: second)
+    state.invalidate()
+    #expect(!state.canApply(requestID: second))
+}
+
+@Test func fullscreenTransitionsRestoreOrDismissWithoutObsoleteSessions() {
+    var state = PreviewFullscreenState()
+    let windowedDismissalWasDeferred = state.requestDismissal()
+    #expect(!windowedDismissalWasDeferred)
+    state.willEnter()
+    #expect(state.phase == .entering)
+    let enteringDismissalWasDeferred = state.requestDismissal()
+    #expect(enteringDismissalWasDeferred)
+    state.didEnter()
+    #expect(state.phase == .fullscreen && state.dismissalPending)
+    state.willExit()
+    #expect(state.phase == .exiting)
+    let dismissalAfterExit = state.didExit()
+    #expect(dismissalAfterExit)
+    #expect(state.phase == .windowed && !state.dismissalPending)
+
+    state.willEnter()
+    state.didEnter()
+    state.willExit()
+    let normalExitDismissed = state.didExit()
+    #expect(!normalExitDismissed)
+    #expect(state.phase == .windowed)
+
+    state.willEnter()
+    state.didEnter()
+    state.willExit()
+    let failedExitHasPendingDismissal = state.exitFailed()
+    #expect(!failedExitHasPendingDismissal)
+    #expect(state.phase == .fullscreen)
+}
+
+@Test func naturalFitNeverUpscalesAndRecalculatesAfterViewportChanges() {
+    var state = ImageInspectionState()
+    state.naturalFit(image: NSSize(width: 400, height: 300), viewport: NSSize(width: 800, height: 600), backingScale: 2)
+    #expect(state.mode == .naturalFit)
+    #expect(state.magnification == 1)
+    state.naturalFit(image: NSSize(width: 4000, height: 3000), viewport: NSSize(width: 800, height: 600), backingScale: 2)
+    #expect(state.magnification == 0.4)
+    state.viewportChanged(image: NSSize(width: 4000, height: 3000), viewport: NSSize(width: 400, height: 300), backingScale: 2)
+    #expect(state.mode == .naturalFit)
+    #expect(state.magnification == 0.2)
+    state.fit(image: NSSize(width: 400, height: 300), viewport: NSSize(width: 800, height: 600), backingScale: 2)
+    #expect(state.mode == .fit && state.magnification == 4)
+}
+
+@Test func viewportPanningKeepsPointerDisplacementStableAcrossMagnifications() {
+    for magnification: CGFloat in [0.25, 1, 4, 16] {
+        let delta = PreviewViewportGeometry.documentPanDelta(pointerDelta: NSPoint(x: 80, y: 60),
+                                                              magnification: magnification, flipped: false)
+        #expect(abs(delta.x * magnification + 80) < 0.001)
+        #expect(abs(delta.y * magnification + 60) < 0.001)
+        let flipped = PreviewViewportGeometry.documentPanDelta(pointerDelta: NSPoint(x: 0, y: 60),
+                                                                magnification: magnification, flipped: true)
+        #expect(abs(flipped.y * magnification - 60) < 0.001)
+    }
+}
+
+@Test func sourceImageAnchorIsClampedAndStableInPresentationCoordinates() {
+    let firstFrame = NSRect(x: 100, y: 80, width: 400, height: 300)
+    let point = NSPoint(x: 220, y: 170)
+    let anchor = PreviewViewportGeometry.sourceAnchor(pointInDocument: point, imageFrame: firstFrame)
+    #expect(anchor == NSPoint(x: 0.3, y: 0.3))
+    let resizedFrame = NSRect(x: 40, y: 20, width: 200, height: 150)
+    #expect(PreviewViewportGeometry.documentPoint(for: anchor, imageFrame: resizedFrame) == NSPoint(x: 100, y: 65))
+    #expect(PreviewViewportGeometry.sourceAnchor(pointInDocument: NSPoint(x: 0, y: 900), imageFrame: firstFrame) == NSPoint(x: 0, y: 1))
+}
+
+@Test func sortPreferencesRestoreValidatePersistAndIsolate() {
+    let suiteName = "LeidSortTests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let store = SortPreferenceStore(defaults: defaults)
+    #expect(store.load() == BrowserSortPreference(column: .name, ascending: true))
+    defaults.set("unknown", forKey: SortPreferenceStore.columnKey)
+    defaults.set(false, forKey: SortPreferenceStore.directionKey)
+    #expect(store.load() == BrowserSortPreference(column: .name, ascending: true))
+    defaults.set("size", forKey: SortPreferenceStore.columnKey)
+    defaults.set("descending", forKey: SortPreferenceStore.directionKey)
+    #expect(store.load() == BrowserSortPreference(column: .name, ascending: true))
+    defaults.set(NSNumber(value: 2), forKey: SortPreferenceStore.directionKey)
+    #expect(store.load() == BrowserSortPreference(column: .name, ascending: true))
+    for column in [BrowserSortColumn.name, .size, .modified] {
+        for ascending in [true, false] {
+            store.save(BrowserSortPreference(column: column, ascending: ascending))
+            #expect(SortPreferenceStore(defaults: defaults).load() == BrowserSortPreference(column: column, ascending: ascending))
+        }
+    }
+    #expect(SortPreferenceStore().load() == BrowserSortPreference(column: .name, ascending: true))
 }
 
 @Test func imageLoaderRejectsUnsafeDimensionsBeforeAllocation() {
@@ -289,15 +413,23 @@ import UniformTypeIdentifiers
     let contentController = ImagePreviewContentController()
     panel.contentViewController = contentController
     let visibleFrame = NSRect(x: 200, y: 100, width: 1200, height: 900)
-    let initialPanelFrame = PreviewPanelPlacement.initialOuterFrame(within: visibleFrame)
+    let initialPanelFrame = PreviewAdaptiveSizing.frame(imagePixelSize: image.pixelSize, backingScale: 1,
+                                                        visibleFrame: visibleFrame)
     panel.setFrame(initialPanelFrame, display: false)
     panel.contentView?.layoutSubtreeIfNeeded()
     panel.makeKeyAndOrderFront(nil)
 
-    #expect(panel.frame.size == NSSize(width: 960, height: 720))
+    #expect(panel.frame == initialPanelFrame)
+    #expect(panel.frame.size == visibleFrame.size)
     contentController.show(image: image)
     panel.contentView?.layoutSubtreeIfNeeded()
     #expect(panel.frame == initialPanelFrame)
+
+    #expect(contentController.handle(keyCode: 19, modifiers: [.command], characters: "2", unmodifiedCharacters: "2"))
+    #expect(contentController.handle(keyCode: 126, modifiers: [.command], characters: "", unmodifiedCharacters: ""))
+    #expect(!contentController.handle(keyCode: 126, modifiers: [.command, .shift], characters: "", unmodifiedCharacters: ""))
+    #expect(contentController.handle(keyCode: 123, modifiers: [.option], characters: "", unmodifiedCharacters: ""))
+    #expect(contentController.handle(keyCode: 126, modifiers: [], characters: "", unmodifiedCharacters: ""))
 
     #expect(contentController.handle(keyCode: 18, command: true))
     #expect(contentController.handle(keyCode: 126, command: true))

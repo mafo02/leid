@@ -80,6 +80,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         goMenuItem.submenu = goMenu
         mainMenu.addItem(goMenuItem)
 
+        let previewMenuItem = NSMenuItem(title: "Preview", action: nil, keyEquivalent: "")
+        let previewMenu = NSMenu(title: "Preview")
+        previewMenu.addItem(menuItem("Previous Image", action: #selector(ImagePreviewPanel.previousImage(_:)), key: "\u{F702}", modifiers: []))
+        previewMenu.addItem(menuItem("Next Image", action: #selector(ImagePreviewPanel.nextImage(_:)), key: "\u{F703}", modifiers: []))
+        previewMenu.addItem(.separator())
+        previewMenu.addItem(menuItem("Natural Fit", action: #selector(ImagePreviewPanel.previewNaturalFit(_:)), key: "2"))
+        previewMenu.addItem(menuItem("Fit to Viewport", action: #selector(ImagePreviewPanel.previewFit(_:)), key: "0"))
+        previewMenu.addItem(menuItem("Pixel-Accurate 1:1", action: #selector(ImagePreviewPanel.previewOneToOne(_:)), key: "1"))
+        previewMenu.addItem(menuItem("Toggle Fullscreen", action: #selector(ImagePreviewPanel.togglePreviewFullscreen(_:)), key: "f", modifiers: [.control, .command]))
+        previewMenuItem.submenu = previewMenu
+        mainMenu.addItem(previewMenuItem)
+
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(menuItem("Minimize", action: #selector(NSWindow.miniaturize(_:)), key: "m"))

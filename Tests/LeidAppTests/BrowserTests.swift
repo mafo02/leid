@@ -158,6 +158,25 @@ import Testing
     #expect(sort.sorted(items).map(\.displayName) == ["folder", "beta", "alpha"])
 }
 
+@Test func firstSelectionMatchesSortedVisibleOrderForEverySortPreference() {
+    let root = URL(fileURLWithPath: "/tmp/sorted-selection")
+    let folder = FileItem(url: root.appendingPathComponent("z-folder"), displayName: "z-folder", kind: .directory,
+                          fileSize: nil, modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: true)
+    let small = FileItem(url: root.appendingPathComponent("a-small"), displayName: "a-small", kind: .regularFile,
+                         fileSize: 1, modificationDate: Date(timeIntervalSince1970: 30), isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false)
+    let large = FileItem(url: root.appendingPathComponent("b-large"), displayName: "b-large", kind: .regularFile,
+                         fileSize: 30, modificationDate: Date(timeIntervalSince1970: 10), isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false)
+    let items = [large, small, folder]
+
+    for column in [BrowserSortColumn.name, .size, .modified] {
+        for ascending in [true, false] {
+            let sort = BrowserSortState(column: column, ascending: ascending)
+            #expect(BrowserSelection.firstVisibleURL(in: items, sortedBy: sort) == sort.sorted(items).first?.url)
+            #expect(sort.sorted(items).first?.isBrowsableDirectory == true)
+        }
+    }
+}
+
 @Test func browserStateKeepsSelectionByURLAcrossRefreshTransitions() throws {
     let root = try makeTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }

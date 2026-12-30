@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 enum FileItemKind: Equatable, Sendable {
     case regularFile
@@ -44,6 +45,10 @@ enum BrowserSelection {
     static func reconcile(_ selectedURLs: Set<URL>, with visibleItems: [FileItem]) -> Set<URL> {
         selectedURLs.intersection(Set(visibleItems.map(\.url)))
     }
+
+    static func firstVisibleURL(in items: [FileItem], sortedBy sortState: BrowserSortState) -> URL? {
+        sortState.sorted(items).first?.url
+    }
 }
 
 enum BrowserSortColumn: String, Equatable {
@@ -52,9 +57,44 @@ enum BrowserSortColumn: String, Equatable {
     case modified
 }
 
+struct BrowserSortPreference: Equatable {
+    let column: BrowserSortColumn
+    let ascending: Bool
+}
+
+struct SortPreferenceStore {
+    static let columnKey = "browser.sort.column"
+    static let directionKey = "browser.sort.ascending"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func load() -> BrowserSortPreference {
+        let rawDirection = defaults.object(forKey: Self.directionKey) as? NSNumber
+        guard let rawColumn = defaults.string(forKey: Self.columnKey),
+              let column = BrowserSortColumn(rawValue: rawColumn),
+              let rawDirection, CFGetTypeID(rawDirection) == CFBooleanGetTypeID() else {
+            return BrowserSortPreference(column: .name, ascending: true)
+        }
+        return BrowserSortPreference(column: column, ascending: rawDirection.boolValue)
+    }
+
+    func save(_ preference: BrowserSortPreference) {
+        defaults.set(preference.column.rawValue, forKey: Self.columnKey)
+        defaults.set(preference.ascending, forKey: Self.directionKey)
+    }
+}
+
 struct BrowserSortState: Equatable {
     private(set) var column: BrowserSortColumn = .name
     private(set) var ascending = true
+
+    init(column: BrowserSortColumn = .name, ascending: Bool = true) {
+        self.column = column
+        self.ascending = ascending
+    }
+
+    var preference: BrowserSortPreference { BrowserSortPreference(column: column, ascending: ascending) }
 
     mutating func update(columnKey: String?, ascending: Bool) {
         guard let columnKey, let column = BrowserSortColumn(rawValue: columnKey) else { return }
