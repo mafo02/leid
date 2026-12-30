@@ -178,6 +178,16 @@ enum PreviewViewportGeometry {
                        y: min(maximumY, max(0, proposed.y)))
     }
 
+    static func scrollOriginPreserving(sourceAnchor: NSPoint, imageFrame: NSRect,
+                                       currentDocumentPoint: NSPoint, currentOrigin: NSPoint,
+                                       documentSize: NSSize, viewportSize: NSSize) -> NSPoint {
+        let target = documentPoint(for: sourceAnchor, imageFrame: imageFrame)
+        return clampedScrollOrigin(
+            NSPoint(x: currentOrigin.x + target.x - currentDocumentPoint.x,
+                    y: currentOrigin.y + target.y - currentDocumentPoint.y),
+            documentSize: documentSize, viewportSize: viewportSize)
+    }
+
     static func sourceAnchor(pointInDocument: NSPoint, imageFrame: NSRect) -> NSPoint {
         let x = imageFrame.width > 0 ? (pointInDocument.x - imageFrame.minX) / imageFrame.width : 0.5
         let y = imageFrame.height > 0 ? (pointInDocument.y - imageFrame.minY) / imageFrame.height : 0.5
@@ -466,7 +476,7 @@ final class ImagePreviewContentController: NSViewController {
         scrollView.contentView.drawsBackground = true
         scrollView.contentView.backgroundColor = Self.canvasColor
         scrollView.contentView.postsBoundsChangedNotifications = true
-        scrollView.magnificationChanged = { [weak self] value, anchor in self?.nativeMagnificationChanged(value, anchor: anchor) }
+        scrollView.magnificationChanged = { [weak self] value, anchor in self?.nativeMagnificationChanged(value, anchorInWindow: anchor) }
         imageView.translatesAutoresizingMaskIntoConstraints = true
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.imageAlignment = .alignCenter
@@ -691,7 +701,11 @@ final class ImagePreviewContentController: NSViewController {
         }
         let stableAnchor = PreviewViewportGeometry.documentPoint(for: sourceAnchor, imageFrame: imageView.frame)
         scrollView.setMagnification(inspection.magnification, centeredAt: stableAnchor)
-        if centeringAnchor { centerSourceAnchor(sourceAnchor) }
+        if centeringAnchor {
+            centerSourceAnchor(sourceAnchor)
+        } else {
+            preserveSourceAnchor(sourceAnchor, atViewportPoint: viewportCenter)
+        }
         updateControls()
     }
 
@@ -753,16 +767,38 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     private func sourceAnchorAtViewportCenter() -> NSPoint? {
-        guard sourcePixelSize != nil else { return nil }
-        let point = documentView.convert(viewportCenter, from: scrollView.contentView)
-        return PreviewViewportGeometry.sourceAnchor(pointInDocument: point, imageFrame: imageView.frame)
+        sourceAnchor(atViewportPoint: viewportCenter)
     }
 
-    private func nativeMagnificationChanged(_ value: CGFloat, anchor: NSPoint) {
+    private func sourceAnchor(atViewportPoint point: NSPoint) -> NSPoint? {
+        guard sourcePixelSize != nil else { return nil }
+        let documentPoint = documentView.convert(point, from: scrollView.contentView)
+        return PreviewViewportGeometry.sourceAnchor(pointInDocument: documentPoint, imageFrame: imageView.frame)
+    }
+
+    func nativeMagnificationChanged(_ value: CGFloat, anchorInWindow: NSPoint) {
         guard image != nil else { return }
+        let sourceDocumentPoint = documentView.convert(anchorInWindow, from: nil)
+        let sourceAnchor = PreviewViewportGeometry.sourceAnchor(pointInDocument: sourceDocumentPoint,
+                                                                imageFrame: imageView.frame)
         inspection.setManual(value)
         updateDocumentSize()
+        let viewportPoint = scrollView.contentView.convert(anchorInWindow, from: nil)
+        preserveSourceAnchor(sourceAnchor, atViewportPoint: viewportPoint)
         updateControls()
+    }
+
+    private func preserveSourceAnchor(_ sourceAnchor: NSPoint, atViewportPoint point: NSPoint) {
+        let clip = scrollView.contentView
+        let currentDocumentPoint = documentView.convert(point, from: clip)
+        let origin = PreviewViewportGeometry.scrollOriginPreserving(
+            sourceAnchor: sourceAnchor,
+            imageFrame: imageView.frame,
+            currentDocumentPoint: currentDocumentPoint,
+            currentOrigin: clip.bounds.origin,
+            documentSize: documentView.frame.size,
+            viewportSize: clip.bounds.size)
+        _ = panViewport(to: origin)
     }
 
     @objc private func viewportChanged() {
@@ -892,11 +928,11 @@ private final class PreviewScrollView: NSScrollView {
     var magnificationChanged: ((CGFloat, NSPoint) -> Void)?
     private(set) var isHandlingNativeMagnification = false
     override func magnify(with event: NSEvent) {
-        let anchor = contentView.convert(event.locationInWindow, from: nil)
+        let anchorInWindow = event.locationInWindow
         isHandlingNativeMagnification = true
         defer { isHandlingNativeMagnification = false }
         super.magnify(with: event)
-        magnificationChanged?(magnification, anchor)
+        magnificationChanged?(magnification, anchorInWindow)
     }
 }
 

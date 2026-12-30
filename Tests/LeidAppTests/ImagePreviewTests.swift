@@ -227,6 +227,115 @@ import UniformTypeIdentifiers
     }
 }
 
+@Test func magnificationCanvasChangesPreservePannedSourceAnchor() {
+    let imagePixels = NSSize(width: 1600, height: 1200)
+    let backingScale: CGFloat = 2
+    let viewport = NSSize(width: 500, height: 400)
+    let imageSize = NSSize(width: imagePixels.width / backingScale,
+                           height: imagePixels.height / backingScale)
+    let pointerInViewport = NSPoint(x: 95, y: 70)
+
+    for (oldMagnification, newMagnification) in [(CGFloat(1.25), CGFloat(0.8)),
+                                                  (CGFloat(0.8), CGFloat(1.7)),
+                                                  (CGFloat(1.7), CGFloat(1.25))] {
+        var oldInspection = ImageInspectionState()
+        oldInspection.setManual(oldMagnification)
+        let oldDocument = oldInspection.documentSize(image: imagePixels, viewport: viewport,
+                                                     backingScale: backingScale)
+        let oldImageFrame = NSRect(x: (oldDocument.width - imageSize.width) / 2,
+                                   y: (oldDocument.height - imageSize.height) / 2,
+                                   width: imageSize.width, height: imageSize.height)
+        let pannedOrigin = NSPoint(x: imageSize.width * 0.65, y: imageSize.height * 0.6)
+        let currentDocumentPoint = NSPoint(x: pannedOrigin.x + pointerInViewport.x / oldMagnification,
+                                           y: pannedOrigin.y + pointerInViewport.y / oldMagnification)
+        let sourceAnchor = PreviewViewportGeometry.sourceAnchor(pointInDocument: currentDocumentPoint,
+                                                                imageFrame: oldImageFrame)
+
+        var newInspection = ImageInspectionState()
+        newInspection.setManual(newMagnification)
+        let newDocument = newInspection.documentSize(image: imagePixels, viewport: viewport,
+                                                     backingScale: backingScale)
+        let newImageFrame = NSRect(x: (newDocument.width - imageSize.width) / 2,
+                                   y: (newDocument.height - imageSize.height) / 2,
+                                   width: imageSize.width, height: imageSize.height)
+        let newViewportInDocument = NSSize(width: viewport.width / newMagnification,
+                                           height: viewport.height / newMagnification)
+        let nativeOrigin = NSPoint(x: currentDocumentPoint.x - pointerInViewport.x / newMagnification,
+                                   y: currentDocumentPoint.y - pointerInViewport.y / newMagnification)
+        let newOrigin = PreviewViewportGeometry.scrollOriginPreserving(
+            sourceAnchor: sourceAnchor, imageFrame: newImageFrame,
+            currentDocumentPoint: currentDocumentPoint, currentOrigin: nativeOrigin,
+            documentSize: newDocument, viewportSize: newViewportInDocument)
+        let pointAfterResize = NSPoint(x: newOrigin.x + pointerInViewport.x / newMagnification,
+                                       y: newOrigin.y + pointerInViewport.y / newMagnification)
+        let anchorAfterResize = PreviewViewportGeometry.sourceAnchor(pointInDocument: pointAfterResize,
+                                                                     imageFrame: newImageFrame)
+
+        #expect(abs(anchorAfterResize.x - sourceAnchor.x) < 0.0001)
+        #expect(abs(anchorAfterResize.y - sourceAnchor.y) < 0.0001)
+        #expect(newOrigin.x >= 0 && newOrigin.x <= newDocument.width - newViewportInDocument.width)
+        #expect(newOrigin.y >= 0 && newOrigin.y <= newDocument.height - newViewportInDocument.height)
+    }
+}
+
+@Test @MainActor func keyboardZoomKeepsTheInspectedSourceAnchorAfterFreePanning() throws {
+    _ = NSApplication.shared
+    let image = try makeSyntheticPreviewImage(width: 1600, height: 1200)
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 500, height: 400))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.show(image: image)
+
+    #expect(controller.handle(keyCode: 18, command: true))
+    #expect(controller.pan(dx: 1, dy: 1))
+    let inspectedAnchor = try #require(controller.currentSourceAnchorAtViewportCenter)
+    #expect(controller.handle(keyCode: 126, command: true))
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - inspectedAnchor.x) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - inspectedAnchor.y) < 0.001)
+    #expect(controller.handle(keyCode: 125, command: true))
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - inspectedAnchor.x) < 0.001)
+    #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - inspectedAnchor.y) < 0.001)
+}
+
+@Test @MainActor func nativeMagnificationCallbackPreservesGestureSourceAnchorAfterCanvasResizing() throws {
+    _ = NSApplication.shared
+    let image = try makeSyntheticPreviewImage(width: 1600, height: 1200)
+    let panel = ImagePreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { panel.close() }
+    let controller = ImagePreviewContentController()
+    panel.contentViewController = controller
+    panel.setContentSize(NSSize(width: 500, height: 400))
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.makeKeyAndOrderFront(nil)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    controller.show(image: image)
+    #expect(controller.handle(keyCode: 18, command: true))
+    #expect(controller.pan(dx: 1, dy: 1))
+
+    let scrollView = try #require(controller.view.subviews.compactMap { $0 as? NSScrollView }.first)
+    let clip = scrollView.contentView
+    let gesturePoint = NSPoint(x: clip.bounds.midX + 30, y: clip.bounds.midY + 20)
+    let gesturePointInWindow = clip.convert(gesturePoint, to: nil)
+    scrollView.magnification = controller.currentMagnification * 1.25
+    let documentPoint = try #require(scrollView.documentView).convert(gesturePointInWindow, from: nil)
+    let inspectedAnchor = PreviewViewportGeometry.sourceAnchor(pointInDocument: documentPoint,
+                                                               imageFrame: controller.currentDisplayedImageFrame)
+
+    controller.nativeMagnificationChanged(scrollView.magnification, anchorInWindow: gesturePointInWindow)
+    let pointAfterResize = try #require(scrollView.documentView).convert(gesturePointInWindow, from: nil)
+    let anchorAfterResize = PreviewViewportGeometry.sourceAnchor(pointInDocument: pointAfterResize,
+                                                                 imageFrame: controller.currentDisplayedImageFrame)
+    #expect(abs(anchorAfterResize.x - inspectedAnchor.x) < 0.001)
+    #expect(abs(anchorAfterResize.y - inspectedAnchor.y) < 0.001)
+}
+
 @Test @MainActor func freePanningWorksForViewportSizedImageAndFitCommandsRecenter() throws {
     _ = NSApplication.shared
     let image = try makeSyntheticPreviewImage(width: 400, height: 300)
