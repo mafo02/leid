@@ -115,6 +115,16 @@ enum PreviewPeekDetail: Equatable {
     case unavailable
 }
 
+enum PreviewPeekPlacement {
+    static func initialCenter(mouseInWindow: NSPoint?, previewContentFrameInWindow: NSRect,
+                              imageCenterInWindow: NSPoint) -> NSPoint {
+        guard let mouseInWindow, previewContentFrameInWindow.contains(mouseInWindow) else {
+            return imageCenterInWindow
+        }
+        return mouseInWindow
+    }
+}
+
 enum PreviewPeekGeometry {
     static let loupeDiameter: CGFloat = 320
 
@@ -722,10 +732,10 @@ final class ImagePreviewContentController: NSViewController {
     private var windowScale: CGFloat { ImageInspectionState.validScale(view.window?.backingScaleFactor ?? 1) }
 
     @discardableResult
-    func pressPeek(isRepeat: Bool, pointerInWindow: NSPoint) -> Bool {
+    func pressPeek(isRepeat: Bool, pointerInWindow: NSPoint? = nil) -> Bool {
         guard image != nil else { return false }
         guard peekState.press(isRepeat: isRepeat) else { return true }
-        peekPointerInWindow = pointerInWindow
+        peekPointerInWindow = pointerInWindow ?? initialPeekCenter()
         peekOverlay.isHidden = false
         updatePeekOverlay()
         if representationType == .embeddedRAW,
@@ -735,6 +745,17 @@ final class ImagePreviewContentController: NSViewController {
             peekRAWDevelopmentAction?(.peek)
         }
         return true
+    }
+
+    private func initialPeekCenter() -> NSPoint {
+        guard let window = view.window else { return NSPoint(x: view.bounds.midX, y: view.bounds.midY) }
+        let mouse = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let contentFrame = view.convert(view.bounds, to: nil)
+        let imageCenter = documentView.convert(
+            NSPoint(x: imageView.frame.midX, y: imageView.frame.midY), to: nil)
+        return PreviewPeekPlacement.initialCenter(mouseInWindow: mouse,
+                                                  previewContentFrameInWindow: contentFrame,
+                                                  imageCenterInWindow: imageCenter)
     }
 
     @discardableResult
@@ -1322,7 +1343,7 @@ final class ImagePreviewWindow: NSWindow {
                                                 unmodifiedCharacters: event.charactersIgnoringModifiers ?? "",
                                                 modifiers: modifiers) {
             _ = (contentViewController as? ImagePreviewContentController)?.pressPeek(
-                isRepeat: event.isARepeat, pointerInWindow: event.locationInWindow)
+                isRepeat: event.isARepeat)
             return
         }
         if modifiers == [.control, .command], event.keyCode == 3 {

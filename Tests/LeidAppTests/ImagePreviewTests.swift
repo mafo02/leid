@@ -350,6 +350,21 @@ import UniformTypeIdentifiers
                                                      geometryIsCompatible: false))
 }
 
+@Test func peekInitialPlacementUsesWindowPointerOrImageCenterFallback() {
+    let contentFrame = NSRect(x: 100, y: 80, width: 800, height: 600)
+    let imageCenter = NSPoint(x: 460, y: 370)
+    let pointer = NSPoint(x: 220, y: 190)
+    #expect(PreviewPeekPlacement.initialCenter(mouseInWindow: pointer,
+                                               previewContentFrameInWindow: contentFrame,
+                                               imageCenterInWindow: imageCenter) == pointer)
+    #expect(PreviewPeekPlacement.initialCenter(mouseInWindow: NSPoint(x: 40, y: 900),
+                                               previewContentFrameInWindow: contentFrame,
+                                               imageCenterInWindow: imageCenter) == imageCenter)
+    #expect(PreviewPeekPlacement.initialCenter(mouseInWindow: nil,
+                                               previewContentFrameInWindow: contentFrame,
+                                               imageCenterInWindow: imageCenter) == imageCenter)
+}
+
 @Test @MainActor func peekPreservesInspectionAndUpdatesAcrossRepresentationReplacement() throws {
     _ = NSApplication.shared
     let window = NSWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
