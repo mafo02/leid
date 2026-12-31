@@ -1092,6 +1092,107 @@ import UniformTypeIdentifiers
     #expect(PreviewImageNavigation.adjacentImage(in: items, currentURL: raw, direction: .next) == nil)
 }
 
+@Test func generalPreviewSelectionUsesImageRendererOnlyForRecognisedImages() {
+    #expect(PreviewResourcePolicy.renderer(for: URL(fileURLWithPath: "/tmp/photo.JPG")) == .image)
+    #expect(PreviewResourcePolicy.renderer(for: URL(fileURLWithPath: "/tmp/negative.NEF")) == .image)
+    #expect(PreviewResourcePolicy.renderer(for: URL(fileURLWithPath: "/tmp/notes.pdf")) == .quickLook)
+    #expect(PreviewResourcePolicy.renderer(for: URL(fileURLWithPath: "/tmp/source.swift")) == .quickLook)
+    #expect(PreviewResourcePolicy.renderer(for: URL(fileURLWithPath: "/tmp/recording.mov")) == .quickLook)
+}
+
+@Test func generalPreviewNavigationKeepsSortedMixedFilesAndExcludesDirectoriesAndPackages() {
+    let root = URL(fileURLWithPath: "/tmp/leid-mixed-preview")
+    let urls = ["01.raf", "02.jpg", "03.pdf", "04.mov", "05.txt", "06-folder", "07.package"]
+        .map(root.appendingPathComponent)
+    let items = [
+        FileItem(url: urls[0], displayName: urls[0].lastPathComponent, kind: .regularFile, fileSize: nil,
+                 modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false),
+        FileItem(url: urls[1], displayName: urls[1].lastPathComponent, kind: .regularFile, fileSize: nil,
+                 modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false),
+        FileItem(url: urls[2], displayName: urls[2].lastPathComponent, kind: .regularFile, fileSize: nil,
+                 modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false),
+        FileItem(url: urls[3], displayName: urls[3].lastPathComponent, kind: .regularFile, fileSize: nil,
+                 modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false),
+        FileItem(url: urls[4], displayName: urls[4].lastPathComponent, kind: .regularFile, fileSize: nil,
+                 modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false),
+        FileItem(url: urls[5], displayName: urls[5].lastPathComponent, kind: .directory, fileSize: nil,
+                 modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: true),
+        FileItem(url: urls[6], displayName: urls[6].lastPathComponent, kind: .package, fileSize: nil,
+                 modificationDate: nil, isHidden: false, isSymbolicLink: false, isBrowsableDirectory: false)
+    ]
+
+    #expect(PreviewResourcePolicy.eligibleItems(in: items).map(\.url) == Array(urls.prefix(5)))
+    #expect(PreviewResourcePolicy.adjacentResource(in: items, currentURL: urls[1], direction: .next) == urls[2])
+    #expect(PreviewResourcePolicy.adjacentResource(in: items, currentURL: urls[0], direction: .previous) == nil)
+    #expect(PreviewResourcePolicy.adjacentResource(in: items, currentURL: urls[4], direction: .next) == nil)
+}
+
+@Test @MainActor func quickLookRendererReplacesAndReleasesNativePreviewItems() throws {
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = root.appendingPathComponent("first.txt")
+    let second = root.appendingPathComponent("second.md")
+    try Data("first Quick Look candidate".utf8).write(to: first)
+    try Data("second Quick Look candidate".utf8).write(to: second)
+
+    let renderer = QuickLookPreviewRenderer()
+    #expect(renderer.isAvailable)
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 70, y: 80, width: 720, height: 520),
+                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let imageController = ImagePreviewContentController()
+    window.contentViewController = imageController
+    imageController.show(image: try makeSyntheticPreviewImage(width: 80, height: 60))
+    imageController.performCommand(.oneToOne)
+    let retainedInspection = imageController.inspectionSnapshot
+    #expect(retainedInspection.mode == .manual)
+
+    window.contentViewController = renderer
+    imageController.showLoading(preservingInspection: true)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let initialFrame = window.frame
+    #expect(renderer.activate(url: first))
+    #expect(renderer.currentURL == first)
+    #expect(renderer.activate(url: second))
+    #expect(renderer.currentURL == second)
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(window.frame == initialFrame)
+    renderer.deactivate()
+    #expect(renderer.currentURL == nil)
+    window.contentViewController = imageController
+    #expect(imageController.inspectionSnapshot == retainedInspection)
+    #expect(imageController.currentRepresentationType == nil)
+    window.close()
+}
+
+@Test @MainActor func commonPreviewCommandsPrecedeNativeQuickLookKeyHandling() throws {
+    _ = NSApplication.shared
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let document = root.appendingPathComponent("document.txt")
+    try Data("native keyboard routing".utf8).write(to: document)
+
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let renderer = QuickLookPreviewRenderer()
+    window.contentViewController = renderer
+    #expect(renderer.activate(url: document))
+    var commonCommandCount = 0
+    window.commonKeyDown = { event in
+        guard event.keyCode == 13 else { return false }
+        commonCommandCount += 1
+        return true
+    }
+    let commandW = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+                                    timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                    characters: "w", charactersIgnoringModifiers: "w",
+                                    isARepeat: false, keyCode: 13)!
+    window.sendEvent(commandW)
+    #expect(commonCommandCount == 1)
+}
+
 @Test func imageLoaderDecodesJpegAndPngWithExpectedAspectRatio() async throws {
     let root = try makePreviewTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -1498,6 +1599,25 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     #expect(!lateImageWasAccepted)
     #expect(!lateErrorWasAccepted)
     #expect(state.presentation == .closed)
+}
+
+@Test func quickLookSessionStateRejectsLateImageResultsAndCanReturnToImageRendering() {
+    var state = PreviewStateMachine()
+    let firstImage = state.begin()
+    let firstImageAccepted = state.showImage(for: firstImage)
+    #expect(firstImageAccepted)
+
+    let document = state.begin()
+    let documentAccepted = state.showQuickLook(for: document)
+    #expect(documentAccepted)
+    #expect(state.presentation == .quickLook(document))
+    let lateImageAccepted = state.showImage(for: firstImage)
+    #expect(!lateImageAccepted)
+
+    let nextImage = state.begin()
+    let nextImageAccepted = state.showImage(for: nextImage)
+    #expect(nextImageAccepted)
+    #expect(state.presentation == .image(nextImage))
 }
 
 @Test func progressiveRepresentationUpdatesDoNotChangeActiveRequestOrRegressQuality() {

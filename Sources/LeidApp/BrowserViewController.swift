@@ -9,7 +9,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private let sortPreferenceStore = SortPreferenceStore()
     private var sortState: BrowserSortState
     private var items: [FileItem] = []
-    private var previewImageURLs: [URL] = []
+    private var previewResourceURLs: [URL] = []
     private var selectedURLs: Set<URL> { browserState.selectedURLs }
     private var showsHiddenItems: Bool { browserState.showsHiddenItems }
     private var statusMessage: String?
@@ -432,20 +432,21 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private func updateSortedItems() {
         items = sortState.sorted(browserState.snapshot?.items ?? [])
-        previewImageURLs = PreviewImageNavigation.imageURLs(in: items)
+        previewResourceURLs = PreviewResourcePolicy.eligibleItems(in: items).map(\.url)
     }
 
-    func previewSelectedImage() {
+    func previewSelectedResource() {
         let urls = selectedURLs
-        guard urls.count == 1, let url = urls.first, ImagePreviewEligibility.isEligible(url) else { return }
+        guard urls.count == 1, let url = urls.first,
+              previewResourceURLs.contains(where: { sameFileLocation($0, url) }) else { return }
         if imagePreviewController == nil {
             imagePreviewController = ImagePreviewController(owner: self)
         }
         imagePreviewController?.present(url: url)
     }
 
-    func adjacentPreviewImage(to url: URL, direction: PreviewImageNavigationDirection) -> URL? {
-        PreviewImageNavigation.adjacentImage(in: previewImageURLs, currentURL: url, direction: direction)
+    func adjacentPreviewResource(to url: URL, direction: PreviewImageNavigationDirection) -> URL? {
+        PreviewResourcePolicy.adjacentResource(in: items, currentURL: url, direction: direction)
     }
 
     func previewDidNavigate(to url: URL) {
@@ -543,7 +544,7 @@ private extension BrowserViewController {
         case .forward: goForward()
         case .parent: goToParent()
         case .open: openSelectedItem()
-        case .preview: previewSelectedImage()
+        case .preview: previewSelectedResource()
         }
     }
 }

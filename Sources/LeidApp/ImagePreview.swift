@@ -422,6 +422,7 @@ enum PreviewPresentation: Equatable {
     case closed
     case loading(UUID)
     case image(UUID)
+    case quickLook(UUID)
     case error(UUID)
 }
 
@@ -431,7 +432,7 @@ struct PreviewStateMachine: Equatable {
     var activeRequestID: UUID? {
         switch presentation {
         case .closed: nil
-        case .loading(let id), .image(let id), .error(let id): id
+        case .loading(let id), .image(let id), .quickLook(let id), .error(let id): id
         }
     }
 
@@ -454,6 +455,13 @@ struct PreviewStateMachine: Equatable {
     mutating func showError(for id: UUID) -> Bool {
         guard presentation == .loading(id) else { return false }
         presentation = .error(id)
+        return true
+    }
+
+    @discardableResult
+    mutating func showQuickLook(for id: UUID) -> Bool {
+        guard presentation == .loading(id) else { return false }
+        presentation = .quickLook(id)
         return true
     }
 
@@ -623,7 +631,7 @@ final class ImagePreviewContentController: NSViewController {
         showLoading()
     }
 
-    fileprivate static let canvasColor = NSColor(srgbRed: 16.0 / 255.0, green: 16.0 / 255.0, blue: 16.0 / 255.0, alpha: 1)
+    static let canvasColor = NSColor(srgbRed: 16.0 / 255.0, green: 16.0 / 255.0, blue: 16.0 / 255.0, alpha: 1)
 
     func showLoading(preservingInspection: Bool = false) {
         dismissPeek()
@@ -1332,6 +1340,9 @@ final class ImagePreviewWindow: NSWindow {
     var dismissAction: (() -> Void)?
     var navigateAction: ((PreviewImageNavigationDirection) -> Void)?
     var toggleFullscreenAction: (() -> Void)?
+    var commonKeyDown: ((NSEvent) -> Bool)?
+    var commonKeyUp: ((NSEvent) -> Bool)?
+    var imageRendererIsActive = true
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -1346,23 +1357,49 @@ final class ImagePreviewWindow: NSWindow {
         super.mouseDragged(with: event)
     }
 
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, commonKeyDown?(event) == true { return }
+        if event.type == .keyUp, commonKeyUp?(event) == true { return }
+        super.sendEvent(event)
+    }
+
     @objc func previousImage(_ sender: Any?) { navigateAction?(.previous) }
     @objc func nextImage(_ sender: Any?) { navigateAction?(.next) }
     @objc func dismissPreview(_ sender: Any?) { dismissAction?() }
     @objc func togglePreviewFullscreen(_ sender: Any?) { toggleFullscreenAction?() }
-    @objc func previewFit(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.fit) }
-    @objc func previewNaturalFit(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.naturalFit) }
-    @objc func previewOneToOne(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.performCommand(.oneToOne) }
-    @objc func developRAW(_ sender: Any?) { (contentViewController as? ImagePreviewContentController)?.explicitRAWDevelopmentAction?() }
+    @objc func previewFit(_ sender: Any?) {
+        guard imageRendererIsActive else { return }
+        (contentViewController as? ImagePreviewContentController)?.performCommand(.fit)
+    }
+    @objc func previewNaturalFit(_ sender: Any?) {
+        guard imageRendererIsActive else { return }
+        (contentViewController as? ImagePreviewContentController)?.performCommand(.naturalFit)
+    }
+    @objc func previewOneToOne(_ sender: Any?) {
+        guard imageRendererIsActive else { return }
+        (contentViewController as? ImagePreviewContentController)?.performCommand(.oneToOne)
+    }
+    @objc func developRAW(_ sender: Any?) {
+        guard imageRendererIsActive else { return }
+        (contentViewController as? ImagePreviewContentController)?.explicitRAWDevelopmentAction?()
+    }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(developRAW(_:)) else { return true }
-        return (contentViewController as? ImagePreviewContentController)?.currentRepresentationType == .embeddedRAW
+        if menuItem.action == #selector(developRAW(_:)) {
+            return imageRendererIsActive &&
+                (contentViewController as? ImagePreviewContentController)?.currentRepresentationType == .embeddedRAW
+        }
+        if [#selector(previewFit(_:)), #selector(previewNaturalFit(_:)), #selector(previewOneToOne(_:))]
+            .contains(where: { $0 == menuItem.action }) {
+            return imageRendererIsActive
+        }
+        return true
     }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if PreviewPeekKeyCommand.isUnmodifiedP(characters: event.characters ?? "",
+        if imageRendererIsActive,
+           PreviewPeekKeyCommand.isUnmodifiedP(characters: event.characters ?? "",
                                                 unmodifiedCharacters: event.charactersIgnoringModifiers ?? "",
                                                 modifiers: modifiers) {
             _ = (contentViewController as? ImagePreviewContentController)?.pressPeek(
@@ -1377,19 +1414,20 @@ final class ImagePreviewWindow: NSWindow {
             dismissAction?()
             return
         }
-        if let contentController = contentViewController as? ImagePreviewContentController,
-           contentController.handle(keyCode: event.keyCode, modifiers: modifiers,
-                                    characters: event.characters ?? "",
-                                    unmodifiedCharacters: event.charactersIgnoringModifiers ?? "") {
-            return
-        }
-        if event.keyCode == 49 {
+        if modifiers.isEmpty, event.keyCode == 49 {
             dismissAction?()
             return
         }
-        if event.keyCode == 53 {
+        if modifiers.isEmpty, event.keyCode == 53 {
             if styleMask.contains(.fullScreen) { toggleFullscreenAction?() }
             else { dismissAction?() }
+            return
+        }
+        if imageRendererIsActive,
+           let contentController = contentViewController as? ImagePreviewContentController,
+           contentController.handle(keyCode: event.keyCode, modifiers: modifiers,
+                                    characters: event.characters ?? "",
+                                    unmodifiedCharacters: event.charactersIgnoringModifiers ?? "") {
             return
         }
         if let arrowOperation = PreviewArrowCommand.operation(keyCode: event.keyCode, modifiers: modifiers) {
@@ -1397,6 +1435,7 @@ final class ImagePreviewWindow: NSWindow {
             case .previousImage: navigateAction?(.previous)
             case .nextImage: navigateAction?(.next)
             case .pan:
+                guard imageRendererIsActive else { super.keyDown(with: event); return }
                 _ = (contentViewController as? ImagePreviewContentController)?.handle(
                     keyCode: event.keyCode, modifiers: modifiers,
                     characters: event.characters ?? "",
@@ -1412,7 +1451,8 @@ final class ImagePreviewWindow: NSWindow {
     }
 
     override func keyUp(with event: NSEvent) {
-        if PreviewPeekKeyCommand.isP(characters: event.characters ?? "",
+        if imageRendererIsActive,
+           PreviewPeekKeyCommand.isP(characters: event.characters ?? "",
                                      unmodifiedCharacters: event.charactersIgnoringModifiers ?? ""),
            (contentViewController as? ImagePreviewContentController)?.releasePeek() == true {
             return
@@ -1423,23 +1463,17 @@ final class ImagePreviewWindow: NSWindow {
 
 @MainActor
 final class ImagePreviewController: NSObject, NSWindowDelegate {
-    private static var nextSubmissionSequence: UInt64 = 0
-
-    private static func makeSubmissionSequence() -> UInt64 {
-        nextSubmissionSequence += 1
-        return nextSubmissionSequence
-    }
-
     private let logger = Logger(subsystem: "com.mafo02.leid", category: "ImagePreview")
     private var liveResizeStartSize: NSSize?
     private var liveResizeStartAnchor: NSPoint?
     private weak var owner: BrowserViewController?
-    private let coordinator: ImageLoadingCoordinator
     private let window: ImagePreviewWindow
-    private let contentController = ImagePreviewContentController()
+    private let imageRenderer: ImagePreviewRenderer
+    private var contentController: ImagePreviewContentController { imageRenderer.contentController }
+    private let quickLookRenderer = QuickLookPreviewRenderer()
+    private var activeRenderer: PreviewRendererKind = .image
     private var state = PreviewStateMachine()
     private var currentURL: URL?
-    private var activeSubmissionSequence: UInt64?
     private var initialSizing = PreviewInitialSizingState()
     private var presentationBudgetTask: Task<Void, Never>?
     private var isApplyingInitialFrame = false
@@ -1447,13 +1481,11 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var fullscreenInspection: WindowedInspectionSnapshot?
     private var fullscreenState = PreviewFullscreenState()
     private var attachment = PreviewAttachmentState()
-    private var isRAWDevelopmentPending = false
-    private var isRAWDevelopmentUnavailable = false
     var isAttachedToBrowser: Bool { attachment.isAttached }
 
     init(owner: BrowserViewController, coordinator: ImageLoadingCoordinator = .shared) {
         self.owner = owner
-        self.coordinator = coordinator
+        imageRenderer = ImagePreviewRenderer(coordinator: coordinator)
         window = ImagePreviewWindow(
             contentRect: NSRect(origin: .zero, size: NSSize(width: 320, height: 240)),
             styleMask: [.titled, .closable, .resizable],
@@ -1480,15 +1512,22 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         window.dismissAction = { [weak self] in self?.dismissFromAnyPresentation() }
         window.navigateAction = { [weak self] direction in self?.navigateImage(direction) }
         window.toggleFullscreenAction = { [weak self] in self?.toggleFullscreen() }
+        window.commonKeyDown = { [weak self] event in self?.handleCommonKeyDown(event) ?? false }
+        window.commonKeyUp = { [weak self] event in self?.handleCommonKeyUp(event) ?? false }
         window.contentViewController = contentController
-        contentController.deliberateMagnificationAction = { [weak self] magnification in
-            self?.requestRAWDevelopmentIfNeeded(magnification: magnification)
+        imageRenderer.onMetadata = { [weak self] requestID, geometry in
+            self?.presentInitialWindow(requestID: requestID, geometry: geometry)
         }
-        contentController.explicitRAWDevelopmentAction = { [weak self] in
-            self?.requestRAWDevelopment(trigger: .explicitCommand)
+        imageRenderer.onReady = { [weak self] requestID in
+            guard let self, self.state.showImage(for: requestID) else { return }
+            if self.fullscreenState.phase == .fullscreen {
+                self.contentController.fullscreenPresentationDidChange()
+            }
         }
-        contentController.peekRAWDevelopmentAction = { [weak self] trigger in
-            self?.requestRAWDevelopment(trigger: trigger)
+        imageRenderer.onFailure = { [weak self] requestID, _ in
+            guard let self else { return }
+            self.presentInitialWindow(requestID: requestID, geometry: nil)
+            _ = self.state.showError(for: requestID)
         }
     }
 
@@ -1503,19 +1542,12 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         }
         let isNewPreviewSession = state.presentation == .closed
         contentController.dismissPeek()
-        isRAWDevelopmentPending = false
-        isRAWDevelopmentUnavailable = false
+        let wasDetached = !attachment.isAttached
         attachment.establishBrowserContext()
+        if wasDetached { logger.info("preview_session_attached") }
         let effectivePreservation = preservingInspection ||
             (!isNewPreviewSession && contentController.inspectionSnapshot.mode == .manual)
-        let previousRequestID = state.activeRequestID
-        let previousSequence = activeSubmissionSequence
         let requestID = state.begin()
-        let sequence = Self.makeSubmissionSequence()
-        activeSubmissionSequence = sequence
-        if let previousRequestID, let previousSequence {
-            Task { await coordinator.cancel(id: previousRequestID, sequence: previousSequence) }
-        }
         currentURL = url
         if isNewPreviewSession {
             initialSizing.begin(requestID: requestID)
@@ -1523,13 +1555,35 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             initialSizing.invalidate()
         }
         window.title = url.lastPathComponent
-        contentController.showLoading(preservingInspection: effectivePreservation)
-        if isNewPreviewSession { sizeAndCenterWindowForNewSession() }
-        Task { [weak self, coordinator] in
-            await coordinator.submit(id: requestID, sequence: sequence, url: url) { [weak self] resultID, event in
-                self?.receive(event, requestID: resultID)
-            }
+        switch PreviewResourcePolicy.renderer(for: url) {
+        case .image:
+            activateImageRenderer(url: url, requestID: requestID,
+                                  isNewPreviewSession: isNewPreviewSession,
+                                  preservingInspection: effectivePreservation)
+        case .quickLook:
+            activateQuickLookRenderer(url: url, requestID: requestID,
+                                      isNewPreviewSession: isNewPreviewSession,
+                                      preservingInspection: !isNewPreviewSession || effectivePreservation)
         }
+    }
+
+    private func activateImageRenderer(url: URL, requestID: UUID,
+                                       isNewPreviewSession: Bool, preservingInspection: Bool) {
+        quickLookRenderer.deactivate()
+        activeRenderer = .image
+        window.imageRendererIsActive = true
+        window.contentViewController = contentController
+        switch fullscreenState.phase {
+        case .windowed:
+            contentController.fullscreenPresentationDidCancel()
+        case .entering, .fullscreen:
+            contentController.fullscreenPresentationWillBegin()
+            contentController.activateFullscreenFit()
+        case .exiting:
+            break
+        }
+        imageRenderer.activate(url: url, requestID: requestID, preservingInspection: preservingInspection)
+        logger.debug("renderer_selected id=\(requestID.uuidString, privacy: .public) renderer=image")
         if isNewPreviewSession {
             startPresentationBudget(for: requestID)
         } else {
@@ -1537,113 +1591,128 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func activateQuickLookRenderer(url: URL, requestID: UUID,
+                                           isNewPreviewSession: Bool, preservingInspection: Bool) {
+        contentController.dismissPeek()
+        imageRenderer.deactivate(preservingInspection: preservingInspection)
+        activeRenderer = .quickLook
+        window.imageRendererIsActive = false
+        window.contentViewController = quickLookRenderer
+        let available = quickLookRenderer.activate(url: url)
+        guard state.showQuickLook(for: requestID) else { return }
+        logger.debug("renderer_selected id=\(requestID.uuidString, privacy: .public) renderer=quicklook")
+        if !available {
+            logger.info("quicklook_unavailable id=\(requestID.uuidString, privacy: .public)")
+        }
+        if isNewPreviewSession {
+            presentQuickLookInitialWindow(requestID: requestID)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func presentQuickLookInitialWindow(requestID: UUID) {
+        guard state.activeRequestID == requestID,
+              initialSizing.canApply(requestID: requestID) else { return }
+        sizeAndCenterWindowForQuickLookSession()
+        guard initialSizing.complete(requestID: requestID) else { return }
+        window.makeKeyAndOrderFront(nil)
+    }
+
     func detachFromBrowser() {
+        guard attachment.isAttached else { return }
         attachment.detach()
+        logger.info("preview_session_detached")
         if !initialSizing.isPresentationPending { initialSizing.invalidate() }
-    }
-
-    private func receive(_ event: ImageLoadingEvent, requestID: UUID) {
-        guard state.activeRequestID == requestID else { return }
-        switch event {
-        case .metadata(let geometry):
-            presentInitialWindow(requestID: requestID, geometry: geometry)
-        case .representation(let representation, let status):
-            guard state.showImage(for: requestID) else { return }
-            if status == .developed {
-                isRAWDevelopmentPending = false
-                isRAWDevelopmentUnavailable = false
-            }
-            contentController.show(representation: representation, status: status,
-                                   preservingInspection: true)
-            logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality.rawValue, privacy: .public)")
-        case .developmentState(let status):
-            if case .developmentUnavailable = status {
-                isRAWDevelopmentPending = false
-                isRAWDevelopmentUnavailable = true
-            }
-            if case .developing = status { isRAWDevelopmentPending = true }
-            contentController.setDevelopmentStatus(status)
-        case .failure(let message):
-            isRAWDevelopmentPending = false
-            if contentController.currentRepresentationType == .embeddedRAW {
-                isRAWDevelopmentUnavailable = true
-                contentController.setDevelopmentStatus(.developmentUnavailable(message))
-                return
-            }
-            presentInitialWindow(requestID: requestID, geometry: nil)
-            guard state.showError(for: requestID) else { return }
-            logger.error("initial_representation_failed id=\(requestID.uuidString, privacy: .public)")
-            contentController.show(error: NSError(domain: "Leid.ImagePreview", code: 1,
-                                                  userInfo: [NSLocalizedDescriptionKey: message]))
-        }
-    }
-
-    private func requestRAWDevelopmentIfNeeded(magnification: CGFloat) {
-        guard contentController.currentRepresentationType == .embeddedRAW,
-              let sourceSize = contentController.currentSourcePixelSize,
-              let embeddedSize = contentController.currentRepresentationPixelSize else { return }
-        let threshold = RAWDevelopmentPolicy.threshold(source: sourceSize, embedded: embeddedSize,
-                                                       geometricallyCompatible: contentController.currentRepresentationGeometryIsCompatible)
-        guard RAWDevelopmentPolicy.shouldDevelop(magnification: magnification, threshold: threshold) else { return }
-        requestRAWDevelopment(trigger: .magnificationThreshold)
-    }
-
-    private func requestRAWDevelopment(trigger: RAWDevelopmentTrigger) {
-        guard !isRAWDevelopmentPending,
-              RAWDevelopmentRequestPolicy.allows(trigger: trigger, afterFailure: isRAWDevelopmentUnavailable),
-              contentController.currentRepresentationType == .embeddedRAW,
-              let requestID = state.activeRequestID, let currentURL else { return }
-        if trigger == .explicitCommand { isRAWDevelopmentUnavailable = false }
-        let sequence = Self.makeSubmissionSequence()
-        activeSubmissionSequence = sequence
-        isRAWDevelopmentPending = true
-        contentController.setDevelopmentStatus(.developing)
-        Task { [weak self, coordinator] in
-            guard let self else { return }
-            _ = await coordinator.submitDevelopment(id: requestID, sequence: sequence, url: currentURL,
-                                                     trigger: trigger,
-                                                     expectedIdentity: self.contentController.currentRepresentationIdentity,
-                                                     retainedBytes: self.contentController.currentRepresentationDecodedBytes) { [weak self] resultID, event in
-                self?.receive(event, requestID: resultID)
-            }
-        }
     }
 
     func dismiss() {
         guard state.presentation != .closed else { return }
-        let requestID = state.activeRequestID
-        let sequence = activeSubmissionSequence
         state.dismiss()
-        activeSubmissionSequence = nil
         presentationBudgetTask?.cancel()
         presentationBudgetTask = nil
         initialSizing.invalidate()
-        if let requestID, let sequence { Task { await coordinator.cancel(id: requestID, sequence: sequence) } }
         currentURL = nil
-        contentController.clear()
+        quickLookRenderer.deactivate()
+        imageRenderer.close()
         window.close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        let requestID = state.activeRequestID
-        let sequence = activeSubmissionSequence
         state.dismiss()
-        activeSubmissionSequence = nil
         presentationBudgetTask?.cancel()
         presentationBudgetTask = nil
         initialSizing.invalidate()
-        if let requestID, let sequence { Task { await coordinator.cancel(id: requestID, sequence: sequence) } }
         currentURL = nil
-        contentController.clear()
+        quickLookRenderer.deactivate()
+        imageRenderer.close()
         owner?.previewDidDismiss(self)
     }
 
     private func navigateImage(_ direction: PreviewImageNavigationDirection) {
         guard isAttachedToBrowser, let currentURL,
-              let nextURL = owner?.adjacentPreviewImage(to: currentURL, direction: direction) else { return }
+              let nextURL = owner?.adjacentPreviewResource(to: currentURL, direction: direction) else { return }
         owner?.previewDidNavigate(to: nextURL)
         attachment.establishBrowserContext()
         present(url: nextURL, preservingInspection: true)
+    }
+
+    private func handleCommonKeyDown(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let characters = event.characters ?? ""
+        let unmodifiedCharacters = event.charactersIgnoringModifiers ?? ""
+
+        if activeRenderer == .image,
+           PreviewPeekKeyCommand.isUnmodifiedP(characters: characters,
+                                                unmodifiedCharacters: unmodifiedCharacters,
+                                                modifiers: modifiers) {
+            _ = contentController.pressPeek(isRepeat: event.isARepeat)
+            return true
+        }
+        if modifiers == [.control, .command], event.keyCode == 3 {
+            toggleFullscreen()
+            return true
+        }
+        if modifiers == [.command], event.keyCode == 13 {
+            dismissFromAnyPresentation()
+            return true
+        }
+        if modifiers.isEmpty, event.keyCode == 49 {
+            dismissFromAnyPresentation()
+            return true
+        }
+        if modifiers.isEmpty, event.keyCode == 53 {
+            if window.styleMask.contains(.fullScreen) { toggleFullscreen() }
+            else { dismiss() }
+            return true
+        }
+
+        if activeRenderer == .image,
+           contentController.handle(keyCode: event.keyCode, modifiers: modifiers,
+                                    characters: characters,
+                                    unmodifiedCharacters: unmodifiedCharacters) {
+            return true
+        }
+        guard let arrowOperation = PreviewArrowCommand.operation(keyCode: event.keyCode, modifiers: modifiers) else {
+            return false
+        }
+        switch arrowOperation {
+        case .previousImage: navigateImage(.previous)
+        case .nextImage: navigateImage(.next)
+        case .pan:
+            guard activeRenderer == .image else { return false }
+            _ = contentController.handle(keyCode: event.keyCode, modifiers: modifiers,
+                                         characters: characters,
+                                         unmodifiedCharacters: unmodifiedCharacters)
+        }
+        return true
+    }
+
+    private func handleCommonKeyUp(_ event: NSEvent) -> Bool {
+        guard activeRenderer == .image,
+              PreviewPeekKeyCommand.isP(characters: event.characters ?? "",
+                                        unmodifiedCharacters: event.charactersIgnoringModifiers ?? "") else { return false }
+        return contentController.releasePeek()
     }
 
     private func startPresentationBudget(for requestID: UUID) {
@@ -1773,9 +1842,11 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         liveResizeStartAnchor = nil
         fullscreenState.willEnter()
         initialSizing.invalidate()
-        windowedInspection = contentController.inspectionSnapshot
-        contentController.fullscreenPresentationWillBegin()
-        contentController.activateFullscreenFit()
+        if activeRenderer == .image {
+            windowedInspection = contentController.inspectionSnapshot
+            contentController.fullscreenPresentationWillBegin()
+            contentController.activateFullscreenFit()
+        }
         logWindowState("will-enter-fullscreen")
     }
 
@@ -1783,7 +1854,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         fullscreenState.didEnter()
         logWindowState("did-enter-fullscreen")
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.fullscreenState.phase == .fullscreen else { return }
+            guard let self, self.fullscreenState.phase == .fullscreen,
+                  self.activeRenderer == .image else { return }
             self.contentController.fullscreenPresentationDidChange()
         }
         if fullscreenState.dismissalPending { window.toggleFullScreen(nil) }
@@ -1794,23 +1866,24 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         liveResizeStartSize = nil
         liveResizeStartAnchor = nil
         fullscreenState.willExit()
-        contentController.fullscreenPresentationDidCancel()
+        if activeRenderer == .image { contentController.fullscreenPresentationDidCancel() }
         fullscreenInspection = contentController.inspectionSnapshot
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
         logWindowState("will-exit-fullscreen")
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        contentController.dismissPeek()
+        if activeRenderer == .image { contentController.dismissPeek() }
         windowedInspection = nil
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.didExit()
         logWindowState("did-exit-fullscreen")
+        if activeRenderer == .image { contentController.fullscreenPresentationDidChange() }
         if shouldDismiss { dismiss() }
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-        contentController.fullscreenPresentationDidCancel()
+        if activeRenderer == .image { contentController.fullscreenPresentationDidCancel() }
         let shouldDismiss = fullscreenState.didExit()
         logWindowState("failed-to-enter-fullscreen")
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
@@ -1834,16 +1907,26 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func windowDidChangeBackingProperties(_ notification: Notification) {
-        contentController.backingScaleDidChange()
+        if activeRenderer == .image { contentController.backingScaleDidChange() }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        contentController.previewWindowDidBecomeKey()
+        if activeRenderer == .image { contentController.previewWindowDidBecomeKey() }
     }
 
     private func sizeAndCenterWindowForNewSession() {
         let visibleFrame = targetVisibleFrame()
         guard let visibleFrame else { window.center(); return }
+        let frame = PreviewWindowPlacement.initialOuterFrame(within: visibleFrame)
+        window.minSize = NSSize(width: min(PreviewAdaptiveSizing.minimumOuterSize.width, frame.width),
+                               height: min(PreviewAdaptiveSizing.minimumOuterSize.height, frame.height))
+        isApplyingInitialFrame = true
+        window.setFrame(frame, display: false)
+        isApplyingInitialFrame = false
+    }
+
+    private func sizeAndCenterWindowForQuickLookSession() {
+        guard let visibleFrame = targetVisibleFrame() else { window.center(); return }
         let frame = PreviewWindowPlacement.initialOuterFrame(within: visibleFrame)
         window.minSize = NSSize(width: min(PreviewAdaptiveSizing.minimumOuterSize.width, frame.width),
                                height: min(PreviewAdaptiveSizing.minimumOuterSize.height, frame.height))

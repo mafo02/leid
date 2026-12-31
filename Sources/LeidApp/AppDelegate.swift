@@ -82,8 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let previewMenuItem = NSMenuItem(title: "Preview", action: nil, keyEquivalent: "")
         let previewMenu = NSMenu(title: "Preview")
-        previewMenu.addItem(menuItem("Previous Image (← / ↑)", action: #selector(ImagePreviewWindow.previousImage(_:)), key: "", modifiers: []))
-        previewMenu.addItem(menuItem("Next Image (→ / ↓)", action: #selector(ImagePreviewWindow.nextImage(_:)), key: "", modifiers: []))
+        previewMenu.addItem(menuItem("Previous Resource (← / ↑)", action: #selector(ImagePreviewWindow.previousImage(_:)), key: "", modifiers: []))
+        previewMenu.addItem(menuItem("Next Resource (→ / ↓)", action: #selector(ImagePreviewWindow.nextImage(_:)), key: "", modifiers: []))
         let panHelpItem = NSMenuItem(title: "Pan with Option + Arrow Keys", action: nil, keyEquivalent: "")
         panHelpItem.isEnabled = false
         previewMenu.addItem(panHelpItem)

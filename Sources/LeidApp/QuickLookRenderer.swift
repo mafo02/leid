@@ -1,0 +1,97 @@
+import AppKit
+import OSLog
+import QuickLookUI
+
+enum PreviewRendererKind: Equatable {
+    case image
+    case quickLook
+}
+
+enum PreviewResourcePolicy {
+    static func renderer(for url: URL) -> PreviewRendererKind {
+        ImagePreviewEligibility.supportsImageExtension(url) ? .image : .quickLook
+    }
+
+    static func eligibleItems(in items: [FileItem]) -> [FileItem] {
+        items.filter { !$0.isBrowsableDirectory && $0.kind != .package }
+    }
+
+    static func adjacentResource(in items: [FileItem], currentURL: URL,
+                                 direction: PreviewImageNavigationDirection) -> URL? {
+        let resources = eligibleItems(in: items).map(\.url)
+        guard let index = resources.firstIndex(where: { sameFileLocation($0, currentURL) }) else { return nil }
+        let destination = index + (direction == .next ? 1 : -1)
+        guard resources.indices.contains(destination) else { return nil }
+        return resources[destination]
+    }
+}
+
+@MainActor
+final class QuickLookPreviewRenderer: NSViewController {
+    private let logger = Logger(subsystem: "com.mafo02.leid", category: "ImagePreview")
+    private let previewView: QLPreviewView?
+    private let messageLabel = NSTextField(labelWithString: "")
+    private(set) var currentURL: URL?
+
+    var isAvailable: Bool { previewView != nil }
+
+    init() {
+        previewView = QLPreviewView(frame: .zero, style: .normal)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        let root = NSView()
+        root.wantsLayer = true
+        root.layer?.backgroundColor = ImagePreviewContentController.canvasColor.cgColor
+
+        if let previewView {
+            previewView.translatesAutoresizingMaskIntoConstraints = false
+            previewView.shouldCloseWithWindow = true
+            root.addSubview(previewView)
+            NSLayoutConstraint.activate([
+                previewView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                previewView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                previewView.topAnchor.constraint(equalTo: root.topAnchor),
+                previewView.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+            ])
+        } else {
+            messageLabel.translatesAutoresizingMaskIntoConstraints = false
+            messageLabel.alignment = .center
+            messageLabel.textColor = .secondaryLabelColor
+            messageLabel.stringValue = "This resource cannot be previewed."
+            root.addSubview(messageLabel)
+            NSLayoutConstraint.activate([
+                messageLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+                messageLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+                messageLabel.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 24),
+                messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -24)
+            ])
+        }
+        view = root
+    }
+
+    @discardableResult
+    func activate(url: URL) -> Bool {
+        guard let previewView else {
+            currentURL = nil
+            return false
+        }
+        deactivate()
+        currentURL = url
+        previewView.previewItem = url as NSURL
+        logger.debug("renderer_activated renderer=quicklook")
+        return true
+    }
+
+    func deactivate() {
+        let hadItem = currentURL != nil
+        currentURL = nil
+        guard let previewView else { return }
+        previewView.previewItem = nil
+        previewView.refreshPreviewItem()
+        if hadItem { logger.debug("renderer_deactivated renderer=quicklook") }
+    }
+}
