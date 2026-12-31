@@ -47,6 +47,20 @@ import UniformTypeIdentifiers
     #expect(!RAWDevelopmentPolicy.shouldDevelop(magnification: 0.199, threshold: threshold))
     #expect(!RAWDevelopmentPolicy.shouldDevelop(magnification: 0.2, threshold: threshold))
     #expect(RAWDevelopmentPolicy.shouldDevelop(magnification: 0.2001, threshold: threshold))
+    #expect(RAWDevelopmentPolicy.availableResolution(sourceSize: NSSize(width: 1200, height: 800),
+                                                     representationSize: NSSize(width: 600, height: 400)) == .reduced)
+    #expect(RAWDevelopmentPolicy.availableResolution(sourceSize: NSSize(width: 800, height: 600),
+                                                     representationSize: NSSize(width: 1000, height: 800)) == .full)
+    #expect(RAWDevelopmentPolicy.availableResolution(sourceSize: nil,
+                                                     representationSize: NSSize(width: 1000, height: 800)) == .unknown)
+    #expect(RAWDevelopmentRequestPolicy.allows(trigger: .magnificationThreshold, afterFailure: false))
+    #expect(!RAWDevelopmentRequestPolicy.allows(trigger: .peek, afterFailure: true))
+    #expect(!RAWDevelopmentRequestPolicy.allows(trigger: .magnificationThreshold, afterFailure: true))
+    #expect(RAWDevelopmentRequestPolicy.allows(trigger: .explicitCommand, afterFailure: true))
+    #expect(ImageLoadingPolicy.permitsFullResolution(sourceSize: NSSize(width: 1000, height: 1000),
+                                                     retainedBytes: 450 * 1024 * 1024))
+    #expect(!NativeRAWImageDecoder.permitsOutputRender(extent: CGRect(x: 0, y: 0, width: 6000, height: 4000),
+                                                       retainedBytes: 450 * 1024 * 1024))
     #expect(RAWDevelopmentPolicy.threshold(source: NSSize(width: 6000, height: 4000),
                                            embedded: NSSize(width: 1800, height: 800),
                                            geometricallyCompatible: false) == nil)
@@ -70,7 +84,7 @@ import UniformTypeIdentifiers
                                                                              developedPixelSize: image.pixelSize,
                                                                              identity: expectedIdentity)) },
         decode: { _, _ in image }, embeddedRAW: { _ in mismatchCalls.record("embedded"); return image },
-        developRAW: { _, _ in mismatchCalls.record("developed"); return image },
+        developRAW: { _, _, _ in mismatchCalls.record("developed"); return image },
         resourceIdentity: { _ in currentIdentity })
     let mismatchCoordinator = ImageLoadingCoordinator(backend: mismatchBackend)
     let mismatchID = UUID()
@@ -87,7 +101,7 @@ import UniformTypeIdentifiers
         geometry: { _ in PreviewImageGeometry(pixelSize: image.pixelSize,
                                                rawMetadata: RAWImageMetadata(format: .dng, developedPixelSize: image.pixelSize, identity: nil)) },
         decode: { _, _ in image }, embeddedRAW: { _ in image },
-        developRAW: { _, _ in throw PreviewLoadingError.decodingFailed })
+        developRAW: { _, _, _ in throw PreviewLoadingError.decodingFailed })
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let id = UUID()
     let url = URL(fileURLWithPath: "/tmp/failing.dng")
@@ -103,6 +117,34 @@ import UniformTypeIdentifiers
     #expect(!observed.contains { if case .representation(_, .developed) = $0.1 { true } else { false } })
 }
 
+@Test func sourceChangeBetweenCoordinatorCheckAndDevelopmentHasTerminalOutcome() async throws {
+    let image = try makeSyntheticPreviewImage(width: 64, height: 48)
+    let original = PreviewResourceIdentity(fileSize: 10, modificationTime: 1, resourceIdentifier: "raw-original")
+    let changed = PreviewResourceIdentity(fileSize: 11, modificationTime: 2, resourceIdentifier: "raw-changed")
+    let identitySequence = ResourceIdentitySequence([original, changed])
+    let decodeCalls = DecodeCallProbe()
+    let events = LoadingEventProbe()
+    let backend = ImageLoadingBackend(
+        geometry: { _ in
+            PreviewImageGeometry(pixelSize: NSSize(width: 600, height: 400),
+                                 rawMetadata: RAWImageMetadata(format: .dng,
+                                                               developedPixelSize: NSSize(width: 600, height: 400),
+                                                               identity: original))
+        }, decode: { _, _ in image }, embeddedRAW: { _ in image },
+        developRAW: { _, _, _ in decodeCalls.record("develop"); return image },
+        resourceIdentity: { _ in identitySequence.next() })
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    await coordinator.submitDevelopment(id: id, sequence: 70, url: URL(fileURLWithPath: "/tmp/change-between-checks.dng"),
+                                        trigger: .peek, expectedIdentity: original) {
+        events.record(resultID: $0, event: $1)
+    }
+    await coordinator.waitUntilIdle()
+    let observed = events.snapshot()
+    #expect(observed.contains { if case .developmentState(.developmentUnavailable) = $0.1 { true } else { false } })
+    #expect(!decodeCalls.contains("develop"))
+}
+
 @Test func rawDevelopmentPreflightIncludesRetainedEmbeddedAllocation() async throws {
     let events = LoadingEventProbe()
     let image = try makeSyntheticPreviewImage(width: 64, height: 32)
@@ -113,7 +155,7 @@ import UniformTypeIdentifiers
                                                                              developedPixelSize: NSSize(width: 1000, height: 1000),
                                                                              identity: nil)) },
         decode: { _, _ in image }, embeddedRAW: { _ in image },
-        developRAW: { _, _ in calls.record("develop"); return image })
+        developRAW: { _, _, _ in calls.record("develop"); return image })
     let coordinator = ImageLoadingCoordinator(backend: backend)
     await coordinator.submitDevelopment(id: UUID(), sequence: 40, url: URL(fileURLWithPath: "/tmp/large.cr2"),
                                         trigger: .explicitCommand, expectedIdentity: nil,
@@ -134,7 +176,7 @@ import UniformTypeIdentifiers
                                                                       developedPixelSize: image.pixelSize,
                                                                       identity: nil))
     let backend = ImageLoadingBackend(geometry: { _ in geometry }, decode: { _, _ in image },
-                                      embeddedRAW: { _ in image }, developRAW: { url, _ in
+                                      embeddedRAW: { _ in image }, developRAW: { url, _, _ in
         calls.record(url.lastPathComponent)
         if url.lastPathComponent == "first.raf" { gate.blockUntilReleased() }
         return image
@@ -176,7 +218,7 @@ import UniformTypeIdentifiers
     let backend = ImageLoadingBackend(geometry: { _ in geometry },
                                       decode: { _, _ in Issue.record("Raster decode must not be used for RAW"); return embedded },
                                       embeddedRAW: { _ in calls.record("embedded"); return embedded },
-                                      developRAW: { _, _ in calls.record("developed"); return developed })
+                                      developRAW: { _, _, _ in calls.record("developed"); return developed })
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let url = URL(fileURLWithPath: "/tmp/photo.dng")
     let id = UUID()
@@ -207,13 +249,61 @@ import UniformTypeIdentifiers
     #expect(snapshot.peakDecodeCount == 1)
 }
 
+@Test func developedRAWUsesActualDimensionsAndSeparatesCompatibilityFromResolution() async throws {
+    let embedded = try makeSyntheticPreviewImage(width: 300, height: 200)
+    let developed = try makeSyntheticPreviewImage(width: 600, height: 400)
+    let sourceSize = NSSize(width: 1200, height: 800)
+    let geometry = PreviewImageGeometry(pixelSize: sourceSize,
+                                        rawMetadata: RAWImageMetadata(format: .dng,
+                                                                      developedPixelSize: sourceSize,
+                                                                      identity: nil))
+    let embeddedEvents = LoadingEventProbe()
+    let developedEvents = LoadingEventProbe()
+    let retainedAllocations = DecodeCallProbe()
+    let backend = ImageLoadingBackend(
+        geometry: { _ in geometry }, decode: { _, _ in Issue.record("RAW must not use raster decoding"); return embedded },
+        embeddedRAW: { _ in embedded },
+        developRAW: { _, _, retainedBytes in retainedAllocations.record(String(retainedBytes)); return developed })
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let id = UUID()
+    let url = URL(fileURLWithPath: "/tmp/reduced-output.dng")
+    await coordinator.submit(id: id, sequence: 80, url: url) {
+        embeddedEvents.record(resultID: $0, event: $1)
+    }
+    await embeddedEvents.waitForRepresentation(for: id)
+    await coordinator.waitUntilIdle()
+    let retained = try #require(embeddedEvents.snapshot().compactMap { _, event -> UInt64? in
+        if case .representation(let value, .embedded) = event { return value.image.estimatedDecodedBytes }
+        return nil
+    }.first)
+    await coordinator.submitDevelopment(id: id, sequence: 81, url: url, trigger: .peek,
+                                        expectedIdentity: nil, retainedBytes: retained) {
+        developedEvents.record(resultID: $0, event: $1)
+    }
+    await developedEvents.waitForRepresentation(for: id)
+    await coordinator.waitUntilIdle()
+    let representation = try #require(developedEvents.snapshot().compactMap { _, event -> ImageRepresentation? in
+        if case .representation(let value, .developed) = event { return value }
+        return nil
+    }.first)
+    #expect(retainedAllocations.contains(String(retained)))
+    #expect(representation.sourcePixelSize == developed.pixelSize)
+    #expect(representation.quality == .reduced)
+    #expect(representation.geometryIsCompatible)
+    let incompatibleButSufficient = RAWDevelopmentPolicy.availableResolution(
+        sourceSize: NSSize(width: 800, height: 600), representationSize: NSSize(width: 1000, height: 800))
+    #expect(incompatibleButSufficient == .full)
+    #expect(!RAWDevelopmentPolicy.geometriesAreCompatible(NSSize(width: 800, height: 600),
+                                                          NSSize(width: 1000, height: 800)))
+}
+
 @Test func rawMissingEmbeddedPreviewAutomaticallyFallsBackToDevelopment() async throws {
     let events = LoadingEventProbe()
     let image = try makeSyntheticPreviewImage(width: 600, height: 400)
     let backend = ImageLoadingBackend(
-        geometry: { _ in PreviewImageGeometry(pixelSize: image.pixelSize,
+        geometry: { _ in PreviewImageGeometry(pixelSize: .zero,
                                                rawMetadata: RAWImageMetadata(format: .cr3, developedPixelSize: nil, identity: nil)) },
-        decode: { _, _ in image }, embeddedRAW: { _ in nil }, developRAW: { _, _ in image })
+        decode: { _, _ in image }, embeddedRAW: { _ in nil }, developRAW: { _, _, _ in image })
     let coordinator = ImageLoadingCoordinator(backend: backend)
     let id = UUID()
     await coordinator.submit(id: id, sequence: 20, url: URL(fileURLWithPath: "/tmp/no-preview.cr3")) {
@@ -222,7 +312,14 @@ import UniformTypeIdentifiers
     await events.waitForRepresentation(for: id)
     await coordinator.waitUntilIdle()
     #expect(events.snapshot().contains { if case .developmentState(.developing) = $0.1 { true } else { false } })
-    #expect(events.snapshot().contains { if case .representation(let value, .developed) = $0.1 { value.type == .developedRAW } else { false } })
+    let representation = try #require(events.snapshot().compactMap { _, event -> ImageRepresentation? in
+        if case .representation(let value, .developed) = event { return value }
+        return nil
+    }.first)
+    #expect(representation.type == .developedRAW)
+    #expect(representation.sourcePixelSize == image.pixelSize)
+    #expect(representation.quality == .unknown)
+    #expect(!representation.geometryIsCompatible)
 }
 
 @Test @MainActor func rawKeyboardCommandAndDeliberateMagnificationRouting() throws {
@@ -230,6 +327,7 @@ import UniformTypeIdentifiers
     let controller = ImagePreviewContentController()
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 320),
                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     window.contentViewController = controller
     let image = try makeSyntheticPreviewImage(width: 100, height: 80)
@@ -265,6 +363,7 @@ import UniformTypeIdentifiers
     let developed = try makeSyntheticPreviewImage(width: 800, height: 600)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -294,6 +393,37 @@ import UniformTypeIdentifiers
     #expect(window.frame == frame)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.x - anchor.x) < 0.001)
     #expect(abs(controller.currentSourceAnchorAtViewportCenter!.y - anchor.y) < 0.001)
+}
+
+@Test @MainActor func deliberateDoubleClickMagnificationUsesRAWDevelopmentThreshold() throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
+                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let controller = ImagePreviewContentController()
+    window.contentViewController = controller
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let embedded = try makeSyntheticPreviewImage(width: 400, height: 300)
+    let sourceSize = NSSize(width: 1600, height: 1200)
+    controller.show(representation: ImageRepresentation(requestID: UUID(), sourcePixelSize: sourceSize,
+                                                        image: embedded, quality: .reduced, type: .embeddedRAW,
+                                                        geometryIsCompatible: true), status: .embedded)
+    let threshold = RAWDevelopmentPolicy.threshold(source: sourceSize, embedded: embedded.pixelSize,
+                                                   geometricallyCompatible: true)
+    var increases: [CGFloat] = []
+    controller.deliberateMagnificationAction = { increases.append($0) }
+    #expect(controller.handle(keyCode: 125, modifiers: [.command], characters: "", unmodifiedCharacters: ""))
+    let beforeDoubleClick = controller.currentMagnification
+    controller.toggleDoubleClick(at: NSPoint(x: 120, y: 120))
+    #expect(beforeDoubleClick < 1)
+    #expect(increases.count == 1)
+    if let increased = increases.first {
+        #expect(RAWDevelopmentPolicy.shouldDevelop(magnification: increased, threshold: threshold))
+    }
+    controller.toggleDoubleClick(at: NSPoint(x: 120, y: 120))
+    #expect(increases.count == 1)
 }
 
 @Test func previewKeyboardMagnificationShortcutsRecognizeSwedishCharacters() {
@@ -351,17 +481,20 @@ import UniformTypeIdentifiers
 }
 
 @Test func peekInitialPlacementUsesWindowPointerOrImageCenterFallback() {
-    let contentFrame = NSRect(x: 100, y: 80, width: 800, height: 600)
+    let displayedImageFrame = NSRect(x: 200, y: 150, width: 400, height: 300)
     let imageCenter = NSPoint(x: 460, y: 370)
     let pointer = NSPoint(x: 220, y: 190)
     #expect(PreviewPeekPlacement.initialCenter(mouseInWindow: pointer,
-                                               previewContentFrameInWindow: contentFrame,
+                                               displayedImageFrameInWindow: displayedImageFrame,
                                                imageCenterInWindow: imageCenter) == pointer)
+    #expect(PreviewPeekPlacement.initialCenter(mouseInWindow: NSPoint(x: 120, y: 100),
+                                               displayedImageFrameInWindow: displayedImageFrame,
+                                               imageCenterInWindow: imageCenter) == imageCenter)
     #expect(PreviewPeekPlacement.initialCenter(mouseInWindow: NSPoint(x: 40, y: 900),
-                                               previewContentFrameInWindow: contentFrame,
+                                               displayedImageFrameInWindow: displayedImageFrame,
                                                imageCenterInWindow: imageCenter) == imageCenter)
     #expect(PreviewPeekPlacement.initialCenter(mouseInWindow: nil,
-                                               previewContentFrameInWindow: contentFrame,
+                                               displayedImageFrameInWindow: displayedImageFrame,
                                                imageCenterInWindow: imageCenter) == imageCenter)
 }
 
@@ -369,6 +502,7 @@ import UniformTypeIdentifiers
     _ = NSApplication.shared
     let window = NSWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -389,6 +523,8 @@ import UniformTypeIdentifiers
     controller.peekRAWDevelopmentAction = { developmentTriggers.append($0) }
     #expect(controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 240, y: 210)))
     #expect(controller.isPeekVisible)
+    #expect(controller.isPeekRepresentationRetained)
+    #expect(controller.currentPeekDetail == .reduced)
     #expect(developmentTriggers == [.peek])
     _ = controller.pressPeek(isRepeat: true, pointerInWindow: NSPoint(x: 240, y: 210))
     #expect(developmentTriggers == [.peek])
@@ -406,9 +542,11 @@ import UniformTypeIdentifiers
                     preservingInspection: true)
     #expect(controller.isPeekVisible)
     #expect(controller.currentPeekAnchor == upgradedAnchor)
+    #expect(controller.currentPeekDetail == .fullSource)
     #expect(controller.inspectionSnapshot == inspection)
     #expect(controller.releasePeek())
     #expect(!controller.isPeekVisible)
+    #expect(!controller.isPeekRepresentationRetained)
     controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
                                                         image: developed, quality: .full, type: .developedRAW,
                                                         geometryIsCompatible: true), status: .developed,
@@ -417,12 +555,17 @@ import UniformTypeIdentifiers
     controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
     controller.fullscreenPresentationWillBegin()
     #expect(!controller.isPeekVisible)
+    #expect(!controller.isPeekRepresentationRetained)
     controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
+    controller.fullscreenPresentationDidCancel()
+    #expect(!controller.isPeekVisible)
+    #expect(!controller.isPeekRepresentationRetained)
     controller.dismissPeek() // Key-window or application focus loss.
     #expect(!controller.isPeekVisible)
     controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
     controller.showLoading()
     #expect(!controller.isPeekVisible)
+    #expect(!controller.isPeekRepresentationRetained)
     controller.show(representation: ImageRepresentation(requestID: UUID(), sourcePixelSize: sourceSize,
                                                         image: embedded, quality: .reduced, type: .embeddedRAW,
                                                         geometryIsCompatible: false), status: .embedded)
@@ -430,12 +573,19 @@ import UniformTypeIdentifiers
     #expect(developmentTriggers == [.peek, .peek])
     controller.clear()
     #expect(!controller.isPeekVisible)
+    controller.show(representation: ImageRepresentation(requestID: UUID(), sourcePixelSize: sourceSize,
+                                                        image: embedded, quality: .unknown, type: .embeddedRAW,
+                                                        geometryIsCompatible: false), status: .embedded)
+    controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
+    #expect(controller.currentPeekDetail == .geometryUnverified)
+    controller.clear()
 }
 
 @Test @MainActor func peekWindowRoutesPKeyUpAndDoesNotReactivateOnRepeat() throws {
     _ = NSApplication.shared
     let window = ImagePreviewWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -543,6 +693,7 @@ import UniformTypeIdentifiers
     let reducedImage = try makeSyntheticPreviewImage(width: 100, height: 75)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -714,6 +865,7 @@ import UniformTypeIdentifiers
     let image = try makeSyntheticPreviewImage(width: 1600, height: 1200)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -739,6 +891,7 @@ import UniformTypeIdentifiers
     let image = try makeSyntheticPreviewImage(width: 1600, height: 1200)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -772,6 +925,7 @@ import UniformTypeIdentifiers
     let image = try makeSyntheticPreviewImage(width: 400, height: 300)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -812,6 +966,7 @@ import UniformTypeIdentifiers
     let image = try makeSyntheticPreviewImage(width: 3000, height: 2000)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -847,6 +1002,7 @@ import UniformTypeIdentifiers
     _ = NSApplication.shared
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -876,6 +1032,7 @@ import UniformTypeIdentifiers
     _ = NSApplication.shared
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     #expect(window.canBecomeKey)
     #expect(window.canBecomeMain)
@@ -1397,6 +1554,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let image = try makeSyntheticPreviewImage(width: 240, height: 160)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     #expect(window.canBecomeKey)
     #expect(window.canBecomeMain)
@@ -1448,6 +1606,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let requestID = UUID()
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -1506,6 +1665,7 @@ private func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: Co
     let fullImage = try makeSyntheticPreviewImage(width: 6000, height: 4000)
     let window = ImagePreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let controller = ImagePreviewContentController()
     window.contentViewController = controller
@@ -1642,6 +1802,7 @@ private func expectedFitMagnification(source: NSSize, viewport: NSSize, backingS
         backing: .buffered,
         defer: false
     )
+    window.isReleasedWhenClosed = false
     defer { window.close() }
     let contentController = ImagePreviewContentController()
     window.contentViewController = contentController
@@ -1996,6 +2157,20 @@ private final class DecodeCallProbe: @unchecked Sendable {
             waiters[call, default: []].append(continuation)
             lock.unlock()
         }
+    }
+}
+
+private final class ResourceIdentitySequence: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identities: [PreviewResourceIdentity]
+
+    init(_ identities: [PreviewResourceIdentity]) { self.identities = identities }
+
+    func next() -> PreviewResourceIdentity? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !identities.isEmpty else { return nil }
+        return identities.removeFirst()
     }
 }
 

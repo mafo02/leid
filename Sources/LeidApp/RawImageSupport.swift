@@ -25,6 +25,12 @@ enum RAWDevelopmentTrigger: String, Equatable, Sendable {
     case peek
 }
 
+enum RAWDevelopmentRequestPolicy {
+    static func allows(trigger: RAWDevelopmentTrigger, afterFailure: Bool) -> Bool {
+        !afterFailure || trigger == .explicitCommand
+    }
+}
+
 enum PreviewRAWDevelopmentShortcut {
     static func matches(characters: String, unmodifiedCharacters: String) -> Bool {
         [characters, unmodifiedCharacters].contains { $0.caseInsensitiveCompare("d") == .orderedSame }
@@ -78,6 +84,15 @@ enum RAWDevelopmentPolicy {
         guard let threshold, magnification.isFinite else { return false }
         return magnification > threshold
     }
+
+    static func availableResolution(sourceSize: NSSize?, representationSize: NSSize) -> ImageRepresentationQuality {
+        guard let sourceSize, sourceSize.width.isFinite, sourceSize.height.isFinite,
+              sourceSize.width > 0, sourceSize.height > 0,
+              representationSize.width.isFinite, representationSize.height.isFinite,
+              representationSize.width > 0, representationSize.height > 0 else { return .unknown }
+        return representationSize.width >= sourceSize.width && representationSize.height >= sourceSize.height
+            ? .full : .reduced
+    }
 }
 
 enum NativeRAWImageDecoder {
@@ -85,6 +100,15 @@ enum NativeRAWImageDecoder {
     private static let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private static let renderingContext = CIContext(options: [.workingColorSpace: outputColorSpace,
                                                               .outputColorSpace: outputColorSpace])
+
+    static func permitsOutputRender(extent: CGRect, retainedBytes: UInt64) -> Bool {
+        guard extent.minX.isFinite, extent.minY.isFinite,
+              extent.width.isFinite, extent.height.isFinite,
+              extent.width > 0, extent.height > 0 else { return false }
+        return ImageLoadingPolicy.permitsFullResolution(
+            sourceSize: NSSize(width: extent.width, height: extent.height),
+            retainedBytes: retainedBytes)
+    }
 
     static func metadata(_ url: URL, format: RawImageFormat) -> RAWImageMetadata {
         guard let filter = CIRAWFilter(imageURL: url) else {
@@ -117,9 +141,10 @@ enum NativeRAWImageDecoder {
         return decoded
     }
 
-    static func develop(_ url: URL, expectedSize: NSSize?) throws -> DecodedPreviewImage {
+    static func develop(_ url: URL, expectedSize: NSSize?, retainedBytes: UInt64 = 0) throws -> DecodedPreviewImage {
         try Task.checkCancellation()
-        if let expectedSize, !ImageLoadingPolicy.permitsFullResolution(sourceSize: expectedSize) {
+        if let expectedSize, !ImageLoadingPolicy.permitsFullResolution(sourceSize: expectedSize,
+                                                                        retainedBytes: retainedBytes) {
             throw PreviewLoadingError.resourceLimit
         }
         guard let filter = CIRAWFilter(imageURL: url) else { throw PreviewLoadingError.decodingFailed }
@@ -132,8 +157,7 @@ enum NativeRAWImageDecoder {
         }
         let bounds = output.extent.integral
         guard bounds.width.isFinite, bounds.height.isFinite,
-              bounds.width > 0, bounds.height > 0,
-              ImageLoadingPolicy.permitsFullResolution(sourceSize: NSSize(width: bounds.width, height: bounds.height)) else {
+              permitsOutputRender(extent: bounds, retainedBytes: retainedBytes) else {
             throw PreviewLoadingError.resourceLimit
         }
         try Task.checkCancellation()

@@ -111,14 +111,15 @@ struct PreviewPeekState: Equatable {
 enum PreviewPeekDetail: Equatable {
     case fullSource
     case reduced
+    case geometryUnverified
     case developing
     case unavailable
 }
 
 enum PreviewPeekPlacement {
-    static func initialCenter(mouseInWindow: NSPoint?, previewContentFrameInWindow: NSRect,
+    static func initialCenter(mouseInWindow: NSPoint?, displayedImageFrameInWindow: NSRect,
                               imageCenterInWindow: NSPoint) -> NSPoint {
-        guard let mouseInWindow, previewContentFrameInWindow.contains(mouseInWindow) else {
+        guard let mouseInWindow, displayedImageFrameInWindow.contains(mouseInWindow) else {
             return imageCenterInWindow
         }
         return mouseInWindow
@@ -519,6 +520,8 @@ final class ImagePreviewContentController: NSViewController {
     var currentSourceAnchorAtViewportCenter: NSPoint? { sourceAnchorAtViewportCenter() }
     var isPeekVisible: Bool { peekState.isVisible }
     var currentPeekAnchor: NSPoint? { peekOverlay.sourceAnchor }
+    var isPeekRepresentationRetained: Bool { peekOverlay.retainsRepresentation }
+    var currentPeekDetail: PreviewPeekDetail? { peekOverlay.detailLevel }
 
     func activateNaturalFit() {
         inspection.select(.naturalFit)
@@ -750,11 +753,10 @@ final class ImagePreviewContentController: NSViewController {
     private func initialPeekCenter() -> NSPoint {
         guard let window = view.window else { return NSPoint(x: view.bounds.midX, y: view.bounds.midY) }
         let mouse = window.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let contentFrame = view.convert(view.bounds, to: nil)
-        let imageCenter = documentView.convert(
-            NSPoint(x: imageView.frame.midX, y: imageView.frame.midY), to: nil)
+        let displayedImageFrame = imageView.convert(imageView.bounds, to: nil)
+        let imageCenter = NSPoint(x: displayedImageFrame.midX, y: displayedImageFrame.midY)
         return PreviewPeekPlacement.initialCenter(mouseInWindow: mouse,
-                                                  previewContentFrameInWindow: contentFrame,
+                                                  displayedImageFrameInWindow: displayedImageFrame,
                                                   imageCenterInWindow: imageCenter)
     }
 
@@ -762,15 +764,15 @@ final class ImagePreviewContentController: NSViewController {
     func releasePeek() -> Bool {
         guard peekState.isKeyDown || peekState.isVisible else { return false }
         peekState.release()
+        peekOverlay.clear()
         peekOverlay.isHidden = true
-        peekOverlay.needsDisplay = true
         return true
     }
 
     func dismissPeek() {
         peekState.dismiss()
+        peekOverlay.clear()
         peekOverlay.isHidden = true
-        peekOverlay.needsDisplay = true
     }
 
     func updatePeekPointer(_ pointerInWindow: NSPoint) {
@@ -790,11 +792,13 @@ final class ImagePreviewContentController: NSViewController {
         let detail: PreviewPeekDetail
         if case .developing? = qualityStatus { detail = .developing }
         else if case .developmentUnavailable? = qualityStatus { detail = .unavailable }
-        else if PreviewPeekGeometry.hasFullSourceDetail(sourceSize: sourcePixelSize,
-                                                        representationSize: image.pixelSize,
-                                                        geometryIsCompatible: representationGeometryIsCompatible) {
+        else if representationQuality == .reduced {
+            detail = .reduced
+        } else if representationQuality == .unknown || !representationGeometryIsCompatible {
+            detail = .geometryUnverified
+        } else {
             detail = .fullSource
-        } else { detail = .reduced }
+        }
         peekOverlay.update(image: image.cgImage, sourceSize: sourcePixelSize,
                            sourceAnchor: anchor, center: center,
                            backingScale: windowScale, detail: detail)
@@ -808,10 +812,12 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     func fullscreenPresentationDidCancel() {
+        dismissPeek()
         imageView.isHidden = false
     }
 
     func fullscreenPresentationDidChange() {
+        dismissPeek()
         let shouldCentreImage = inspection.mode != .manual
         view.layoutSubtreeIfNeeded()
         scrollView.layoutSubtreeIfNeeded()
@@ -1061,10 +1067,14 @@ final class ImagePreviewContentController: NSViewController {
 
     func toggleDoubleClick(at point: NSPoint) {
         guard let sourcePixelSize else { return }
+        let previousMagnification = inspection.magnification
         if inspection.mode != .manual { inspection.setManual(1); applyMagnification(anchor: point) }
         else {
             inspection.naturalFit(image: sourcePixelSize, viewport: scrollView.contentView.frame.size, backingScale: windowScale)
             applyMagnification(sourceAnchor: NSPoint(x: 0.5, y: 0.5), centeringAnchor: true)
+        }
+        if inspection.magnification > previousMagnification {
+            deliberateMagnificationAction?(inspection.magnification)
         }
     }
 
@@ -1207,6 +1217,8 @@ private final class PreviewPeekOverlayView: NSView {
     private var backingScale: CGFloat = 1
     private var detail: PreviewPeekDetail = .reduced
     var sourceAnchor: NSPoint? { image == nil ? nil : anchor }
+    var retainsRepresentation: Bool { image != nil || cgImage != nil }
+    var detailLevel: PreviewPeekDetail? { image == nil ? nil : detail }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1222,6 +1234,16 @@ private final class PreviewPeekOverlayView: NSView {
         pointerCenter = center
         self.backingScale = ImageInspectionState.validScale(backingScale)
         self.detail = detail
+        needsDisplay = true
+    }
+
+    func clear() {
+        cgImage = nil
+        image = nil
+        sourceSize = .zero
+        anchor = NSPoint(x: 0.5, y: 0.5)
+        pointerCenter = .zero
+        detail = .reduced
         needsDisplay = true
     }
 
@@ -1267,6 +1289,7 @@ private final class PreviewPeekOverlayView: NSView {
         switch detail {
         case .fullSource: "100%"
         case .reduced: "100% · Reduced detail"
+        case .geometryUnverified: "100% · Geometry unverified"
         case .developing: "100% · Developing RAW…"
         case .unavailable: "100% · Development unavailable"
         }
@@ -1425,6 +1448,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var fullscreenState = PreviewFullscreenState()
     private var attachment = PreviewAttachmentState()
     private var isRAWDevelopmentPending = false
+    private var isRAWDevelopmentUnavailable = false
     var isAttachedToBrowser: Bool { attachment.isAttached }
 
     init(owner: BrowserViewController, coordinator: ImageLoadingCoordinator = .shared) {
@@ -1480,6 +1504,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let isNewPreviewSession = state.presentation == .closed
         contentController.dismissPeek()
         isRAWDevelopmentPending = false
+        isRAWDevelopmentUnavailable = false
         attachment.establishBrowserContext()
         let effectivePreservation = preservingInspection ||
             (!isNewPreviewSession && contentController.inspectionSnapshot.mode == .manual)
@@ -1524,19 +1549,24 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             presentInitialWindow(requestID: requestID, geometry: geometry)
         case .representation(let representation, let status):
             guard state.showImage(for: requestID) else { return }
-            if status == .developed { isRAWDevelopmentPending = false }
-            if representation.quality == .reduced || representation.quality == .full {
-                contentController.show(representation: representation, status: status,
-                                       preservingInspection: true)
-                logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality == .full ? "full" : "reduced", privacy: .public)")
+            if status == .developed {
+                isRAWDevelopmentPending = false
+                isRAWDevelopmentUnavailable = false
             }
+            contentController.show(representation: representation, status: status,
+                                   preservingInspection: true)
+            logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality.rawValue, privacy: .public)")
         case .developmentState(let status):
-            if case .developmentUnavailable = status { isRAWDevelopmentPending = false }
+            if case .developmentUnavailable = status {
+                isRAWDevelopmentPending = false
+                isRAWDevelopmentUnavailable = true
+            }
             if case .developing = status { isRAWDevelopmentPending = true }
             contentController.setDevelopmentStatus(status)
         case .failure(let message):
             isRAWDevelopmentPending = false
             if contentController.currentRepresentationType == .embeddedRAW {
+                isRAWDevelopmentUnavailable = true
                 contentController.setDevelopmentStatus(.developmentUnavailable(message))
                 return
             }
@@ -1560,8 +1590,10 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private func requestRAWDevelopment(trigger: RAWDevelopmentTrigger) {
         guard !isRAWDevelopmentPending,
+              RAWDevelopmentRequestPolicy.allows(trigger: trigger, afterFailure: isRAWDevelopmentUnavailable),
               contentController.currentRepresentationType == .embeddedRAW,
               let requestID = state.activeRequestID, let currentURL else { return }
+        if trigger == .explicitCommand { isRAWDevelopmentUnavailable = false }
         let sequence = Self.makeSubmissionSequence()
         activeSubmissionSequence = sequence
         isRAWDevelopmentPending = true
@@ -1769,6 +1801,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        contentController.dismissPeek()
         windowedInspection = nil
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.didExit()

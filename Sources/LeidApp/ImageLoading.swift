@@ -23,11 +23,20 @@ enum PreviewLoadingError: LocalizedError, Equatable {
 
 private struct RawEmbeddedPreviewMissing: Error {}
 
-enum ImageRepresentationQuality: Int, Comparable, Sendable {
+enum ImageRepresentationQuality: String, Comparable, Sendable {
     case reduced
+    case unknown
     case full
 
-    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    private var rank: Int {
+        switch self {
+        case .reduced: 0
+        case .unknown: 1
+        case .full: 2
+        }
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
 struct DecodedPreviewImage: @unchecked Sendable {
@@ -119,6 +128,7 @@ enum ImageLoader {
     }
 
     static func decode(_ url: URL, quality: ImageRepresentationQuality) throws -> DecodedPreviewImage {
+        guard quality != .unknown else { throw PreviewLoadingError.unsupported }
         try Task.checkCancellation()
         guard let source = try source(for: url),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -197,13 +207,13 @@ struct ImageLoadingBackend: Sendable {
     var geometry: @Sendable (URL) throws -> PreviewImageGeometry
     var decode: @Sendable (URL, ImageRepresentationQuality) throws -> DecodedPreviewImage
     var embeddedRAW: @Sendable (URL) throws -> DecodedPreviewImage?
-    var developRAW: @Sendable (URL, NSSize?) throws -> DecodedPreviewImage
+    var developRAW: @Sendable (URL, NSSize?, UInt64) throws -> DecodedPreviewImage
     var resourceIdentity: @Sendable (URL) -> PreviewResourceIdentity?
 
     init(geometry: @escaping @Sendable (URL) throws -> PreviewImageGeometry,
          decode: @escaping @Sendable (URL, ImageRepresentationQuality) throws -> DecodedPreviewImage,
          embeddedRAW: @escaping @Sendable (URL) throws -> DecodedPreviewImage? = NativeRAWImageDecoder.embeddedPreview,
-         developRAW: @escaping @Sendable (URL, NSSize?) throws -> DecodedPreviewImage = NativeRAWImageDecoder.develop,
+         developRAW: @escaping @Sendable (URL, NSSize?, UInt64) throws -> DecodedPreviewImage = NativeRAWImageDecoder.develop,
          resourceIdentity: @escaping @Sendable (URL) -> PreviewResourceIdentity? = PreviewResourceIdentity.read) {
         self.geometry = geometry
         self.decode = decode
@@ -352,11 +362,10 @@ actor ImageLoadingCoordinator {
                     let developedSize = rawMetadata.developedPixelSize
                     let compatible = developedSize.map { RAWDevelopmentPolicy.geometriesAreCompatible($0, embedded.pixelSize) } ?? false
                     let inspectionSize = compatible ? developedSize! : embedded.pixelSize
-                    let isFull = developedSize.map {
-                        embedded.pixelSize.width >= $0.width && embedded.pixelSize.height >= $0.height
-                    } ?? false
+                    let quality = RAWDevelopmentPolicy.availableResolution(sourceSize: developedSize ?? geometry.pixelSize,
+                                                                            representationSize: embedded.pixelSize)
                     let representation = ImageRepresentation(requestID: request.id, sourcePixelSize: inspectionSize,
-                                                             image: embedded, quality: isFull ? .full : .reduced,
+                                                             image: embedded, quality: quality,
                                                              type: .embeddedRAW, sourceIdentity: rawMetadata.identity,
                                                              geometryIsCompatible: compatible)
                     logger.info("raw_embedded_ready id=\(request.id.uuidString, privacy: .public) format=\(rawMetadata.format.rawValue, privacy: .public) dimensions=\(embedded.cgImage.width)x\(embedded.cgImage.height, privacy: .public)")
@@ -470,8 +479,12 @@ actor ImageLoadingCoordinator {
 
     private func developRAW(_ request: Request, trigger: RAWDevelopmentTrigger,
                             geometry: PreviewImageGeometry, backend: ImageLoadingBackend) async {
-        guard let metadata = geometry.rawMetadata, isCurrent(request),
-              sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else { return }
+        guard let metadata = geometry.rawMetadata, isCurrent(request) else { return }
+        guard sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else {
+            await reportDevelopmentFailure("The source file changed while it was being inspected.",
+                                           trigger: trigger, request: request)
+            return
+        }
         guard request.retainedBytes < ImageLoadingPolicy.aggregateRepresentationBudget else {
             let reason = PreviewLoadingError.resourceLimit.localizedDescription
             if trigger == .missingEmbeddedPreview {
@@ -493,7 +506,9 @@ actor ImageLoadingCoordinator {
         await request.sink(request.id, .developmentState(.developing))
         let start = ContinuousClock.now
         do {
-            let image = try await decode(request) { try backend.developRAW(request.url, metadata.developedPixelSize) }
+            let image = try await decode(request) {
+                try backend.developRAW(request.url, metadata.developedPixelSize, request.retainedBytes)
+            }
             guard isCurrent(request) else { return }
             guard sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else {
                 if trigger == .missingEmbeddedPreview {
@@ -508,9 +523,10 @@ actor ImageLoadingCoordinator {
                 throw PreviewLoadingError.resourceLimit
             }
             let compatible = metadata.developedPixelSize.map { RAWDevelopmentPolicy.geometriesAreCompatible($0, image.pixelSize) } ?? false
-            let sourceSize = compatible ? metadata.developedPixelSize! : image.pixelSize
-            let representation = ImageRepresentation(requestID: request.id, sourcePixelSize: sourceSize,
-                                                     image: image, quality: .full, type: .developedRAW,
+            let quality = RAWDevelopmentPolicy.availableResolution(sourceSize: metadata.developedPixelSize ?? geometry.pixelSize,
+                                                                    representationSize: image.pixelSize)
+            let representation = ImageRepresentation(requestID: request.id, sourcePixelSize: image.pixelSize,
+                                                     image: image, quality: quality, type: .developedRAW,
                                                      sourceIdentity: metadata.identity,
                                                      geometryIsCompatible: compatible)
             logger.info("raw_development_ready id=\(request.id.uuidString, privacy: .public) format=\(metadata.format.rawValue, privacy: .public) trigger=\(trigger.rawValue, privacy: .public) dimensions=\(image.cgImage.width)x\(image.cgImage.height, privacy: .public) allocation_bytes=\(allocation, privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: start), privacy: .public) geometry_compatible=\(compatible)")
@@ -520,7 +536,8 @@ actor ImageLoadingCoordinator {
         } catch {
             guard isCurrent(request) else { return }
             guard sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else {
-                await request.sink(request.id, .failure("The source file changed while it was being inspected."))
+                await reportDevelopmentFailure("The source file changed while it was being inspected.",
+                                               trigger: trigger, request: request)
                 return
             }
             let outcome = (error as? PreviewLoadingError) == .resourceLimit ? "resource_limit" : "failed"
@@ -530,6 +547,15 @@ actor ImageLoadingCoordinator {
             } else {
                 await request.sink(request.id, .developmentState(.developmentUnavailable(error.localizedDescription)))
             }
+        }
+    }
+
+    private func reportDevelopmentFailure(_ message: String, trigger: RAWDevelopmentTrigger,
+                                          request: Request) async {
+        if trigger == .missingEmbeddedPreview {
+            await request.sink(request.id, .failure(message))
+        } else {
+            await request.sink(request.id, .developmentState(.developmentUnavailable(message)))
         }
     }
 
