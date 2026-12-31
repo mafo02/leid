@@ -5,13 +5,11 @@ import OSLog
 import UniformTypeIdentifiers
 
 enum RawImageFormat: String, CaseIterable, Sendable {
-    case dng, cr2, cr3, raf, nef, arw
+    case dng, cr2, cr3, raf, `3fr`, fff, nef, nrw, arw, orf, rw2, pef, iiq
 
     static func forURL(_ url: URL) -> Self? {
         Self(rawValue: url.pathExtension.lowercased())
     }
-
-    var isPrimary: Bool { [.dng, .cr2, .cr3, .raf].contains(self) }
 }
 
 enum ImageRepresentationType: String, Equatable, Sendable {
@@ -24,6 +22,7 @@ enum RAWDevelopmentTrigger: String, Equatable, Sendable {
     case missingEmbeddedPreview
     case explicitCommand
     case magnificationThreshold
+    case peek
 }
 
 enum PreviewRAWDevelopmentShortcut {

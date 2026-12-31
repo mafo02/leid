@@ -80,6 +80,66 @@ enum PreviewMagnificationShortcut: Equatable {
     }
 }
 
+enum PreviewPeekKeyCommand {
+    static func isUnmodifiedP(characters: String, unmodifiedCharacters: String,
+                              modifiers: NSEvent.ModifierFlags) -> Bool {
+        guard modifiers.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+        return [characters, unmodifiedCharacters].contains { $0.caseInsensitiveCompare("p") == .orderedSame }
+    }
+
+    static func isP(characters: String, unmodifiedCharacters: String) -> Bool {
+        [characters, unmodifiedCharacters].contains { $0.caseInsensitiveCompare("p") == .orderedSame }
+    }
+}
+
+struct PreviewPeekState: Equatable {
+    private(set) var isKeyDown = false
+    private(set) var isVisible = false
+
+    @discardableResult
+    mutating func press(isRepeat: Bool) -> Bool {
+        guard !isRepeat, !isKeyDown else { return false }
+        isKeyDown = true
+        isVisible = true
+        return true
+    }
+
+    mutating func release() { isKeyDown = false; isVisible = false }
+    mutating func dismiss() { isKeyDown = false; isVisible = false }
+}
+
+enum PreviewPeekDetail: Equatable {
+    case fullSource
+    case reduced
+    case developing
+    case unavailable
+}
+
+enum PreviewPeekGeometry {
+    static let loupeDiameter: CGFloat = 320
+
+    static func representationCrop(sourceSize: NSSize, representationSize: NSSize,
+                                   anchor: NSPoint, backingScale: CGFloat,
+                                   diameter: CGFloat = loupeDiameter) -> CGRect {
+        guard sourceSize.width > 0, sourceSize.height > 0,
+              representationSize.width > 0, representationSize.height > 0 else { return .zero }
+        let scale = ImageInspectionState.validScale(backingScale)
+        let width = diameter * scale * representationSize.width / sourceSize.width
+        let height = diameter * scale * representationSize.height / sourceSize.height
+        let centerX = min(1, max(0, anchor.x)) * representationSize.width
+        let centerY = min(1, max(0, anchor.y)) * representationSize.height
+        return CGRect(x: centerX - width / 2, y: centerY - height / 2,
+                      width: width, height: height)
+    }
+
+    static func hasFullSourceDetail(sourceSize: NSSize?, representationSize: NSSize?,
+                                    geometryIsCompatible: Bool) -> Bool {
+        guard geometryIsCompatible, let sourceSize, let representationSize,
+              sourceSize.width > 0, sourceSize.height > 0 else { return false }
+        return representationSize.width >= sourceSize.width && representationSize.height >= sourceSize.height
+    }
+}
+
 struct PreviewInitialSizingState: Equatable {
     static let presentationBudget = Duration.milliseconds(75)
 
@@ -403,6 +463,7 @@ final class ImagePreviewContentController: NSViewController {
     private let scrollView = PreviewScrollView()
     private let documentView = PreviewDocumentView()
     private let imageView = PreviewImageView()
+    private let peekOverlay = PreviewPeekOverlayView()
     private let spinner = NSProgressIndicator()
     private let messageLabel = NSTextField(labelWithString: "")
     private let zoomLabel = NSTextField(labelWithString: "")
@@ -421,6 +482,9 @@ final class ImagePreviewContentController: NSViewController {
     private var representationGeometryIsCompatible = true
     var deliberateMagnificationAction: ((CGFloat) -> Void)?
     var explicitRAWDevelopmentAction: (() -> Void)?
+    var peekRAWDevelopmentAction: ((RAWDevelopmentTrigger) -> Void)?
+    private var peekState = PreviewPeekState()
+    private var peekPointerInWindow = NSPoint.zero
     private var inspection = ImageInspectionState()
     private var isApplyingMagnification = false
     var onDismiss: (() -> Void)?
@@ -443,6 +507,8 @@ final class ImagePreviewContentController: NSViewController {
     var isFitMode: Bool { inspection.mode != .manual }
     var inspectionSnapshot: WindowedInspectionSnapshot { WindowedInspectionSnapshot(mode: inspection.mode, magnification: inspection.magnification) }
     var currentSourceAnchorAtViewportCenter: NSPoint? { sourceAnchorAtViewportCenter() }
+    var isPeekVisible: Bool { peekState.isVisible }
+    var currentPeekAnchor: NSPoint? { peekOverlay.sourceAnchor }
 
     func activateNaturalFit() {
         inspection.select(.naturalFit)
@@ -512,6 +578,9 @@ final class ImagePreviewContentController: NSViewController {
         documentView.addSubview(imageView)
         scrollView.documentView = documentView
         root.addSubview(scrollView)
+        peekOverlay.translatesAutoresizingMaskIntoConstraints = false
+        peekOverlay.isHidden = true
+        root.addSubview(peekOverlay)
         root.addSubview(controls)
         root.addSubview(spinner)
         root.addSubview(messageLabel)
@@ -523,6 +592,10 @@ final class ImagePreviewContentController: NSViewController {
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: root.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            peekOverlay.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            peekOverlay.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            peekOverlay.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            peekOverlay.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
             spinner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             messageLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
@@ -540,6 +613,7 @@ final class ImagePreviewContentController: NSViewController {
     fileprivate static let canvasColor = NSColor(srgbRed: 16.0 / 255.0, green: 16.0 / 255.0, blue: 16.0 / 255.0, alpha: 1)
 
     func showLoading(preservingInspection: Bool = false) {
+        dismissPeek()
         image = nil
         sourcePixelSize = nil
         imageRequestID = nil
@@ -582,6 +656,7 @@ final class ImagePreviewContentController: NSViewController {
         imageView.image = NSImage(cgImage: representation.image.cgImage,
                                   size: NSSize(width: representation.sourcePixelSize.width,
                                                height: representation.sourcePixelSize.height))
+        updatePeekOverlay()
         if isCompatibleReplacement {
             setControlsEnabled(true)
             updateControls()
@@ -596,6 +671,7 @@ final class ImagePreviewContentController: NSViewController {
         applyMagnification(sourceAnchor: isQualityReplacement ? (inspectedAnchor ?? NSPoint(x: 0.5, y: 0.5))
                                                               : NSPoint(x: 0.5, y: 0.5),
                            centeringAnchor: true)
+        updatePeekOverlay()
         setControlsEnabled(true)
         updateControls()
     }
@@ -607,6 +683,7 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     func show(error: Error) {
+        dismissPeek()
         self.image = nil
         sourcePixelSize = nil
         imageRequestID = nil
@@ -623,6 +700,7 @@ final class ImagePreviewContentController: NSViewController {
     }
 
     func clear() {
+        dismissPeek()
         spinner.stopAnimation(nil)
         image = nil
         sourcePixelSize = nil
@@ -643,9 +721,68 @@ final class ImagePreviewContentController: NSViewController {
 
     private var windowScale: CGFloat { ImageInspectionState.validScale(view.window?.backingScaleFactor ?? 1) }
 
+    @discardableResult
+    func pressPeek(isRepeat: Bool, pointerInWindow: NSPoint) -> Bool {
+        guard image != nil else { return false }
+        guard peekState.press(isRepeat: isRepeat) else { return true }
+        peekPointerInWindow = pointerInWindow
+        peekOverlay.isHidden = false
+        updatePeekOverlay()
+        if representationType == .embeddedRAW,
+           !PreviewPeekGeometry.hasFullSourceDetail(sourceSize: sourcePixelSize,
+                                                    representationSize: image?.pixelSize,
+                                                    geometryIsCompatible: representationGeometryIsCompatible) {
+            peekRAWDevelopmentAction?(.peek)
+        }
+        return true
+    }
+
+    @discardableResult
+    func releasePeek() -> Bool {
+        guard peekState.isKeyDown || peekState.isVisible else { return false }
+        peekState.release()
+        peekOverlay.isHidden = true
+        peekOverlay.needsDisplay = true
+        return true
+    }
+
+    func dismissPeek() {
+        peekState.dismiss()
+        peekOverlay.isHidden = true
+        peekOverlay.needsDisplay = true
+    }
+
+    func updatePeekPointer(_ pointerInWindow: NSPoint) {
+        guard peekState.isVisible else { return }
+        peekPointerInWindow = pointerInWindow
+        updatePeekOverlay()
+    }
+
+    private func updatePeekOverlay() {
+        guard peekState.isVisible, let image, let sourcePixelSize else { return }
+        let pointInRoot = view.convert(peekPointerInWindow, from: nil)
+        let center = peekOverlay.convert(pointInRoot, from: view)
+        let pointInClip = scrollView.contentView.convert(peekPointerInWindow, from: nil)
+        let pointInDocument = documentView.convert(pointInClip, from: scrollView.contentView)
+        let anchor = PreviewViewportGeometry.sourceAnchor(pointInDocument: pointInDocument,
+                                                          imageFrame: imageView.frame)
+        let detail: PreviewPeekDetail
+        if case .developing? = qualityStatus { detail = .developing }
+        else if case .developmentUnavailable? = qualityStatus { detail = .unavailable }
+        else if PreviewPeekGeometry.hasFullSourceDetail(sourceSize: sourcePixelSize,
+                                                        representationSize: image.pixelSize,
+                                                        geometryIsCompatible: representationGeometryIsCompatible) {
+            detail = .fullSource
+        } else { detail = .reduced }
+        peekOverlay.update(image: image.cgImage, sourceSize: sourcePixelSize,
+                           sourceAnchor: anchor, center: center,
+                           backingScale: windowScale, detail: detail)
+    }
+
     func backingScaleDidChange() { viewportChanged() }
 
     func fullscreenPresentationWillBegin() {
+        dismissPeek()
         imageView.isHidden = true
     }
 
@@ -749,6 +886,7 @@ final class ImagePreviewContentController: NSViewController {
             preserveSourceAnchor(sourceAnchor, atViewportPoint: viewportCenter)
         }
         updateControls()
+        updatePeekOverlay()
     }
 
     private func centerSourceAnchor(_ anchor: NSPoint) {
@@ -838,6 +976,7 @@ final class ImagePreviewContentController: NSViewController {
         let viewportPoint = scrollView.contentView.convert(anchorInWindow, from: nil)
         preserveSourceAnchor(sourceAnchor, atViewportPoint: viewportPoint)
         updateControls()
+        updatePeekOverlay()
         if inspection.magnification > previousMagnification { deliberateMagnificationAction?(inspection.magnification) }
     }
 
@@ -870,6 +1009,7 @@ final class ImagePreviewContentController: NSViewController {
             updateDocumentSize()
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
+        updatePeekOverlay()
     }
 
     private var lastBackingScale: CGFloat = 1
@@ -931,6 +1071,7 @@ final class ImagePreviewContentController: NSViewController {
         guard origin != clip.bounds.origin else { return false }
         clip.scroll(to: origin)
         scrollView.reflectScrolledClipView(clip)
+        updatePeekOverlay()
         return true
     }
 
@@ -976,6 +1117,7 @@ final class ImagePreviewContentController: NSViewController {
         guard image != nil else { return }
         qualityStatus = status
         updateControls()
+        updatePeekOverlay()
     }
 
 }
@@ -1009,6 +1151,7 @@ private final class PreviewImageView: NSImageView {
     weak var inspectionController: ImagePreviewContentController?
 
     override func mouseDown(with event: NSEvent) {
+        inspectionController?.updatePeekPointer(event.locationInWindow)
         if event.clickCount == 2 {
             let anchor = enclosingScrollView?.contentView.convert(event.locationInWindow, from: nil) ?? .zero
             inspectionController?.toggleDoubleClick(at: anchor)
@@ -1021,6 +1164,7 @@ private final class PreviewImageView: NSImageView {
             if next.type == .leftMouseUp { break }
             guard let clip = enclosingScrollView?.contentView else { continue }
             let current = next.locationInWindow
+            inspectionController?.updatePeekPointer(current)
             let delta = PreviewViewportGeometry.documentPanDelta(
                 pointerDelta: NSPoint(x: current.x - start.x, y: current.y - start.y),
                 magnification: (inspectionController?.currentMagnification ?? 1),
@@ -1028,6 +1172,82 @@ private final class PreviewImageView: NSImageView {
             )
             _ = inspectionController?.panViewport(to: NSPoint(x: origin.x + delta.x,
                                                               y: origin.y + delta.y))
+        }
+    }
+}
+
+@MainActor
+private final class PreviewPeekOverlayView: NSView {
+    private var cgImage: CGImage?
+    private var image: NSImage?
+    private var sourceSize = NSSize.zero
+    private var anchor = NSPoint(x: 0.5, y: 0.5)
+    private var pointerCenter = NSPoint.zero
+    private var backingScale: CGFloat = 1
+    private var detail: PreviewPeekDetail = .reduced
+    var sourceAnchor: NSPoint? { image == nil ? nil : anchor }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func update(image cgImage: CGImage, sourceSize: NSSize, sourceAnchor: NSPoint,
+                center: NSPoint, backingScale: CGFloat, detail: PreviewPeekDetail) {
+        if self.cgImage !== cgImage {
+            self.cgImage = cgImage
+            image = NSImage(cgImage: cgImage,
+                            size: NSSize(width: cgImage.width, height: cgImage.height))
+        }
+        self.sourceSize = sourceSize
+        anchor = sourceAnchor
+        pointerCenter = center
+        self.backingScale = ImageInspectionState.validScale(backingScale)
+        self.detail = detail
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, let cgImage else { return }
+        let diameter = PreviewPeekGeometry.loupeDiameter
+        let loupeRect = NSRect(x: pointerCenter.x - diameter / 2,
+                               y: pointerCenter.y - diameter / 2,
+                               width: diameter, height: diameter)
+        NSGraphicsContext.saveGraphicsState()
+        let circle = NSBezierPath(ovalIn: loupeRect)
+        circle.addClip()
+        ImagePreviewContentController.canvasColor.setFill()
+        loupeRect.fill()
+        let crop = PreviewPeekGeometry.representationCrop(
+            sourceSize: sourceSize,
+            representationSize: NSSize(width: cgImage.width, height: cgImage.height),
+            anchor: anchor, backingScale: backingScale
+        )
+        image.draw(in: loupeRect, from: crop, operation: .sourceOver,
+                   fraction: 1, respectFlipped: false, hints: nil)
+        let label = detailLabel
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.white
+        ]
+        let textSize = (label as NSString).size(withAttributes: attributes)
+        let badge = NSRect(x: loupeRect.midX - textSize.width / 2 - 7,
+                           y: loupeRect.minY + 12,
+                           width: textSize.width + 14, height: textSize.height + 5)
+        NSColor.black.withAlphaComponent(0.62).setFill()
+        NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6).fill()
+        (label as NSString).draw(at: NSPoint(x: badge.minX + 7, y: badge.minY + 2),
+                                 withAttributes: attributes)
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.white.withAlphaComponent(0.72).setStroke()
+        let border = NSBezierPath(ovalIn: loupeRect.insetBy(dx: 0.5, dy: 0.5))
+        border.lineWidth = 1
+        border.stroke()
+    }
+
+    private var detailLabel: String {
+        switch detail {
+        case .fullSource: "100%"
+        case .reduced: "100% · Reduced detail"
+        case .developing: "100% · Developing RAW…"
+        case .unavailable: "100% · Development unavailable"
         }
     }
 }
@@ -1072,6 +1292,16 @@ final class ImagePreviewWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    override func mouseMoved(with event: NSEvent) {
+        (contentViewController as? ImagePreviewContentController)?.updatePeekPointer(event.locationInWindow)
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        (contentViewController as? ImagePreviewContentController)?.updatePeekPointer(event.locationInWindow)
+        super.mouseDragged(with: event)
+    }
+
     @objc func previousImage(_ sender: Any?) { navigateAction?(.previous) }
     @objc func nextImage(_ sender: Any?) { navigateAction?(.next) }
     @objc func dismissPreview(_ sender: Any?) { dismissAction?() }
@@ -1088,6 +1318,13 @@ final class ImagePreviewWindow: NSWindow {
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if PreviewPeekKeyCommand.isUnmodifiedP(characters: event.characters ?? "",
+                                                unmodifiedCharacters: event.charactersIgnoringModifiers ?? "",
+                                                modifiers: modifiers) {
+            _ = (contentViewController as? ImagePreviewContentController)?.pressPeek(
+                isRepeat: event.isARepeat, pointerInWindow: event.locationInWindow)
+            return
+        }
         if modifiers == [.control, .command], event.keyCode == 3 {
             toggleFullscreenAction?()
             return
@@ -1128,6 +1365,15 @@ final class ImagePreviewWindow: NSWindow {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if PreviewPeekKeyCommand.isP(characters: event.characters ?? "",
+                                     unmodifiedCharacters: event.charactersIgnoringModifiers ?? ""),
+           (contentViewController as? ImagePreviewContentController)?.releasePeek() == true {
+            return
+        }
+        super.keyUp(with: event)
     }
 }
 
@@ -1170,6 +1416,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             defer: false
         )
         super.init()
+        window.acceptsMouseMovedEvents = true
         window.title = "Image Preview"
         window.level = .normal
         window.isOpaque = true
@@ -1183,6 +1430,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             NotificationCenter.default.addObserver(self, selector: #selector(observeWindowActivation(_:)),
                                                    name: name, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidResignActive(_:)),
+                                               name: NSApplication.didResignActiveNotification, object: NSApp)
         window.dismissAction = { [weak self] in self?.dismissFromAnyPresentation() }
         window.navigateAction = { [weak self] direction in self?.navigateImage(direction) }
         window.toggleFullscreenAction = { [weak self] in self?.toggleFullscreen() }
@@ -1192,6 +1441,9 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         }
         contentController.explicitRAWDevelopmentAction = { [weak self] in
             self?.requestRAWDevelopment(trigger: .explicitCommand)
+        }
+        contentController.peekRAWDevelopmentAction = { [weak self] trigger in
+            self?.requestRAWDevelopment(trigger: trigger)
         }
     }
 
@@ -1205,6 +1457,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             return
         }
         let isNewPreviewSession = state.presentation == .closed
+        contentController.dismissPeek()
         isRAWDevelopmentPending = false
         attachment.establishBrowserContext()
         let effectivePreservation = preservingInspection ||
@@ -1425,7 +1678,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         case NSWindow.didResignMainNotification: transition = "resigned-main"
         default: return
         }
+        if isPreview && notification.name == NSWindow.didResignKeyNotification {
+            contentController.dismissPeek()
+        }
         logWindowState("\(role)-\(transition)")
+    }
+
+    @objc private func applicationDidResignActive(_ notification: Notification) {
+        contentController.dismissPeek()
     }
 
     func windowWillMove(_ notification: Notification) {

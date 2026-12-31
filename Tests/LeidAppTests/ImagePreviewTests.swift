@@ -33,10 +33,11 @@ import UniformTypeIdentifiers
 }
 
 @Test func rawFormatEligibilityAndMagnificationThresholdPolicy() {
-    for extensionName in ["dng", "cr2", "cr3", "raf"] {
-        #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/PHOTO.\(extensionName.uppercased())")) != nil)
+    for format in RawImageFormat.allCases {
+        #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/PHOTO.\(format.rawValue)")) == format)
+        #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/PHOTO.\(format.rawValue.uppercased())")) == format)
+        #expect(ImagePreviewEligibility.supportsImageExtension(URL(fileURLWithPath: "/tmp/PHOTO.\(format.rawValue.uppercased())")))
     }
-    #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/other.NEF")) == .nef)
     #expect(RawImageFormat.forURL(URL(fileURLWithPath: "/tmp/other.txt")) == nil)
     #expect(RAWDevelopmentPolicy.geometriesAreCompatible(NSSize(width: 6000, height: 4000), NSSize(width: 1500, height: 1000)))
     let threshold = RAWDevelopmentPolicy.threshold(source: NSSize(width: 6000, height: 4000),
@@ -302,6 +303,158 @@ import UniformTypeIdentifiers
     #expect(PreviewMagnificationShortcut.action(characters: "", unmodifiedCharacters: "ä") == .zoomOut)
     #expect(PreviewMagnificationShortcut.action(characters: "´", unmodifiedCharacters: "´") == nil)
     #expect(PreviewMagnificationShortcut.action(characters: "+", unmodifiedCharacters: "=") == nil)
+}
+
+@Test func peekPressReleaseAndDismissalStateIsMomentary() {
+    #expect(PreviewPeekKeyCommand.isUnmodifiedP(characters: "p", unmodifiedCharacters: "p", modifiers: []))
+    #expect(PreviewPeekKeyCommand.isUnmodifiedP(characters: "P", unmodifiedCharacters: "p", modifiers: []))
+    #expect(!PreviewPeekKeyCommand.isUnmodifiedP(characters: "p", unmodifiedCharacters: "p", modifiers: [.command]))
+    #expect(!PreviewPeekKeyCommand.isUnmodifiedP(characters: "P", unmodifiedCharacters: "p", modifiers: [.shift]))
+
+    var state = PreviewPeekState()
+    let firstPress = state.press(isRepeat: false)
+    #expect(firstPress)
+    #expect(state.isVisible)
+    let repeatedPress = state.press(isRepeat: true)
+    #expect(!repeatedPress)
+    state.dismiss() // Focus loss, navigation, close and fullscreen all use the same involuntary dismissal.
+    #expect(!state.isVisible)
+    let staleRepeat = state.press(isRepeat: true)
+    #expect(!staleRepeat)
+    let newPress = state.press(isRepeat: false)
+    #expect(newPress)
+    state.release()
+    #expect(!state.isKeyDown && !state.isVisible)
+}
+
+@Test func peekCropUsesBackingPixelsAndKeepsPointerAnchorCentred() {
+    let source = NSSize(width: 6000, height: 4000)
+    let representation = NSSize(width: 1500, height: 1000)
+    let oneX = PreviewPeekGeometry.representationCrop(sourceSize: source, representationSize: representation,
+                                                      anchor: NSPoint(x: 0.5, y: 0.5), backingScale: 1)
+    let twoX = PreviewPeekGeometry.representationCrop(sourceSize: source, representationSize: representation,
+                                                      anchor: NSPoint(x: 0.5, y: 0.5), backingScale: 2)
+    #expect(oneX.width == 80 && oneX.height == 80)
+    #expect(oneX.midX == 750 && oneX.midY == 500)
+    #expect(twoX.width == 160 && twoX.height == 160)
+    #expect(twoX.midX == 750 && twoX.midY == 500)
+    let edge = PreviewPeekGeometry.representationCrop(sourceSize: source, representationSize: representation,
+                                                      anchor: NSPoint(x: 0, y: 1), backingScale: 1)
+    #expect(edge.midX == 0 && edge.midY == 1000)
+    #expect(edge.minX < 0 && edge.maxY > representation.height)
+    #expect(!PreviewPeekGeometry.hasFullSourceDetail(sourceSize: source, representationSize: representation,
+                                                     geometryIsCompatible: true))
+    #expect(PreviewPeekGeometry.hasFullSourceDetail(sourceSize: source, representationSize: source,
+                                                    geometryIsCompatible: true))
+    #expect(!PreviewPeekGeometry.hasFullSourceDetail(sourceSize: source, representationSize: source,
+                                                     geometryIsCompatible: false))
+}
+
+@Test @MainActor func peekPreservesInspectionAndUpdatesAcrossRepresentationReplacement() throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
+                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { window.close() }
+    let controller = ImagePreviewContentController()
+    window.contentViewController = controller
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let sourceSize = NSSize(width: 1600, height: 1200)
+    let embedded = try makeSyntheticPreviewImage(width: 400, height: 300)
+    let developed = try makeSyntheticPreviewImage(width: 1600, height: 1200)
+    let requestID = UUID()
+    controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                        image: embedded, quality: .reduced, type: .embeddedRAW,
+                                                        geometryIsCompatible: true), status: .embedded)
+    controller.performCommand(.oneToOne)
+    _ = controller.pan(dx: 1, dy: 1)
+    let inspection = controller.inspectionSnapshot
+    let centerAnchor = try #require(controller.currentSourceAnchorAtViewportCenter)
+    var developmentTriggers: [RAWDevelopmentTrigger] = []
+    controller.peekRAWDevelopmentAction = { developmentTriggers.append($0) }
+    #expect(controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 240, y: 210)))
+    #expect(controller.isPeekVisible)
+    #expect(developmentTriggers == [.peek])
+    _ = controller.pressPeek(isRepeat: true, pointerInWindow: NSPoint(x: 240, y: 210))
+    #expect(developmentTriggers == [.peek])
+    let pointerAnchor = try #require(controller.currentPeekAnchor)
+    controller.updatePeekPointer(NSPoint(x: 270, y: 230))
+    #expect(controller.currentPeekAnchor != pointerAnchor)
+    #expect(developmentTriggers == [.peek])
+    #expect(controller.inspectionSnapshot == inspection)
+    #expect(controller.currentSourceAnchorAtViewportCenter == centerAnchor)
+
+    let upgradedAnchor = try #require(controller.currentPeekAnchor)
+    controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                        image: developed, quality: .full, type: .developedRAW,
+                                                        geometryIsCompatible: true), status: .developed,
+                    preservingInspection: true)
+    #expect(controller.isPeekVisible)
+    #expect(controller.currentPeekAnchor == upgradedAnchor)
+    #expect(controller.inspectionSnapshot == inspection)
+    #expect(controller.releasePeek())
+    #expect(!controller.isPeekVisible)
+    controller.show(representation: ImageRepresentation(requestID: requestID, sourcePixelSize: sourceSize,
+                                                        image: developed, quality: .full, type: .developedRAW,
+                                                        geometryIsCompatible: true), status: .developed,
+                    preservingInspection: true)
+    #expect(!controller.isPeekVisible)
+    controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
+    controller.fullscreenPresentationWillBegin()
+    #expect(!controller.isPeekVisible)
+    controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
+    controller.dismissPeek() // Key-window or application focus loss.
+    #expect(!controller.isPeekVisible)
+    controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
+    controller.showLoading()
+    #expect(!controller.isPeekVisible)
+    controller.show(representation: ImageRepresentation(requestID: UUID(), sourcePixelSize: sourceSize,
+                                                        image: embedded, quality: .reduced, type: .embeddedRAW,
+                                                        geometryIsCompatible: false), status: .embedded)
+    controller.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 270, y: 230))
+    #expect(developmentTriggers == [.peek, .peek])
+    controller.clear()
+    #expect(!controller.isPeekVisible)
+}
+
+@Test @MainActor func peekWindowRoutesPKeyUpAndDoesNotReactivateOnRepeat() throws {
+    _ = NSApplication.shared
+    let window = ImagePreviewWindow(contentRect: NSRect(x: 80, y: 90, width: 600, height: 500),
+                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    defer { window.close() }
+    let controller = ImagePreviewContentController()
+    window.contentViewController = controller
+    window.makeKeyAndOrderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let fullImage = try makeSyntheticPreviewImage(width: 640, height: 480)
+    controller.show(representation: ImageRepresentation(requestID: UUID(), sourcePixelSize: fullImage.pixelSize,
+                                                        image: fullImage, quality: .reduced,
+                                                        type: .embeddedRAW, geometryIsCompatible: true), status: .embedded)
+    var developmentTriggers: [RAWDevelopmentTrigger] = []
+    controller.peekRAWDevelopmentAction = { developmentTriggers.append($0) }
+    let firstDown = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                  timestamp: 1, windowNumber: window.windowNumber, context: nil,
+                                                  characters: "p", charactersIgnoringModifiers: "p",
+                                                  isARepeat: false, keyCode: 35))
+    window.keyDown(with: firstDown)
+    #expect(controller.isPeekVisible)
+    let repeatedDown = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                     timestamp: 2, windowNumber: window.windowNumber, context: nil,
+                                                     characters: "p", charactersIgnoringModifiers: "p",
+                                                     isARepeat: true, keyCode: 35))
+    window.keyDown(with: repeatedDown)
+    #expect(controller.isPeekVisible)
+    let up = try #require(NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [],
+                                           timestamp: 3, windowNumber: window.windowNumber, context: nil,
+                                           characters: "p", charactersIgnoringModifiers: "p",
+                                           isARepeat: false, keyCode: 35))
+    window.keyUp(with: up)
+    #expect(!controller.isPeekVisible)
+    #expect(developmentTriggers.isEmpty)
+    controller.dismissPeek() // Simulated preview focus loss.
+    #expect(!controller.isPeekVisible)
+    window.keyDown(with: repeatedDown)
+    #expect(!controller.isPeekVisible)
 }
 
 @Test func manualMagnificationPersistsAcrossImageNavigationButFitRecalculates() {
