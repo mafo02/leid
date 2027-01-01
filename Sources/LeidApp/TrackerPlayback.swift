@@ -105,6 +105,17 @@ final class AVAudioTrackerOutput: TrackerAudioOutput, @unchecked Sendable {
             return false
         }
 
+        // A newly allocated PCM buffer starts with frameLength == 0. Set the
+        // requested length before inspecting mDataByteSize, which reflects
+        // valid audio bytes and can therefore be zero at allocation time.
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        let bytesPerFrame = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)
+        guard bytesPerFrame > 0,
+              Int(buffer.frameCapacity) <= Int.max / bytesPerFrame,
+              Int(buffer.frameCapacity) * bytesPerFrame >= expectedPCMBytes else {
+            return false
+        }
+
         let audioBuffers = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
         guard audioBuffers.count == 1,
               audioBuffers[0].mNumberChannels == 2,
@@ -119,7 +130,6 @@ final class AVAudioTrackerOutput: TrackerAudioOutput, @unchecked Sendable {
             return true
         }
         guard didCopy else { return false }
-        buffer.frameLength = AVAudioFrameCount(frameCount)
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in
             completion()
         }

@@ -145,6 +145,14 @@ private struct FailingTrackerAudioOutput: TrackerAudioOutput {
     await session.dispose()
 }
 
+@Test func nativeTrackerOutputSchedulesInterleavedPCMWithinCapacity() {
+    let output = AVAudioTrackerOutput()
+    defer { output.dispose() }
+    let frameCount = TrackerPlaybackLimits.pcmFramesPerBuffer
+    let pcm = Data(count: frameCount * 2 * MemoryLayout<Int16>.size)
+    #expect(output.schedule(pcm: pcm, frameCount: frameCount, completion: {}))
+}
+
 @Test func malformedAndOversizedTrackerInputsBecomeUnavailableAndReleaseResources() async {
     let output = ControlledTrackerAudioOutput()
     let session = TrackerModulePlaybackSession(output: output)
