@@ -76,7 +76,8 @@ final class QuickLookPreviewRenderer: NSViewController {
     }
 
     @discardableResult
-    func activate(url: URL) -> Bool {
+    func activate(url: URL, requestID: UUID? = nil,
+                  requestStartedAt: ContinuousClock.Instant? = nil) -> Bool {
         guard !isDisposed else { return false }
         guard let previewView else {
             currentURL = nil
@@ -85,8 +86,18 @@ final class QuickLookPreviewRenderer: NSViewController {
         deactivate()
         currentURL = url
         previewView.previewItem = url as NSURL
-        logger.info("quicklook_item_assigned renderer=quicklook")
+        if let requestID, let requestStartedAt {
+            logger.info("quicklook_item_assigned id=\(requestID.uuidString, privacy: .public) renderer=quicklook request_to_assignment_ms=\(self.elapsedMilliseconds(since: requestStartedAt), privacy: .public)")
+        } else {
+            logger.debug("quicklook_item_assigned renderer=quicklook")
+        }
         return true
+    }
+
+    private func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Int {
+        let duration = start.duration(to: .now)
+        let components = duration.components
+        return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
     }
 
     func deactivate() {

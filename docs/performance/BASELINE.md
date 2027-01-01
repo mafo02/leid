@@ -32,10 +32,10 @@ Use the `com.mafo02.leid` unified logging subsystem. The M2.6 instrumentation ad
 | `browser_sort_presented` | User sort request through reordered rows and selection restoration. Includes table presentation. |
 | `metadata_ready` | Image request metadata operation duration and orientation-corrected source dimensions. |
 | `decode_ready` | One serialized raster/embedded preview/development operation's elapsed time, output dimensions and estimated decoded bytes. |
-| `initial_representation_ready`, `full_representation_ready`, `raw_embedded_acquisition`, `raw_development_ready` | Existing coordinator stage events. Coordinator durations are not equivalent to display compositor latency. |
-| `representation_applied` | Main-actor application of an image representation, including total request-to-application duration, representation type/quality, output dimensions and estimated allocation. |
+| `initial_representation_ready`, `full_representation_ready`, `raw_embedded_acquisition`, `raw_development_ready` | Existing coordinator stage events. `raw_development_ready` reports `decoder_elapsed_ms` from the native development call path; `raw_development_applied` separately reports time from the development request to main-actor representation application. Neither establishes compositor-visible readiness. |
+| `representation_applied` | Main-actor application of an image representation, including renderer-activation-to-application duration, representation type/quality, output dimensions and estimated allocation. For a RAW development request, use the separate `raw_development_applied` duration. |
 | `preview_window_presented` | Time to `makeKeyAndOrderFront`; this is ordering, not proof that the compositor displayed pixels. `metadata_available=false` identifies the 75 ms presentation-budget fallback or metadata failure. |
-| `quicklook_item_assigned` | Quick Look URL assignment only. It is not Quick Look render readiness. |
+| `quicklook_item_assigned` | Correlated request ID and request-to-assignment duration. It is not Quick Look render readiness. |
 | Existing `decode_concurrency`, cancellation, obsolete-result and renderer lifecycle events | Use to characterise active expensive operation count, request rejection, renderer changes and disposal. |
 
 Elapsed durations use `ContinuousClock`. IDs correlate a request's events without including paths or user resource names. Process memory, native decoder/Quick Look working allocations and OS-level CPU use must be collected separately; Leið's 512 MiB decoded-representation budget is not a process memory cap.
@@ -43,8 +43,10 @@ Elapsed durations use `ContinuousClock`. IDs correlate a request's events withou
 Collect events during a workload with:
 
 ```sh
-log stream --style compact --level info --predicate 'subsystem == "com.mafo02.leid"'
+log stream --style compact --level debug --predicate 'subsystem == "com.mafo02.leid"'
 ```
+
+Use `--level debug` to retain both `info` measurement events and `debug` lifecycle/cancellation/concurrency events such as `decode_concurrency`, `renderer_deactivated`, `request_cancelled` and `obsolete_result_rejected`. The newer browser, metadata, decode, representation-application, RAW development and Quick Look assignment measurement records are emitted at `info`; an `--level info` stream would omit the debug-level context needed for cancellation and resource-lifecycle characterization.
 
 Keep raw exports private. Remove names and paths before sharing. Capture process memory with Activity Monitor or Instruments and name the metric (for example, Activity Monitor Memory or physical footprint); do not silently substitute one memory metric for another. Use Activity Monitor's process CPU observation or Instruments for CPU. For application-controlled retained bytes, use decoded allocation values and the existing coordinator snapshot/test hooks.
 
@@ -54,12 +56,14 @@ No Leið runtime observations are recorded because this workspace's compiler/SDK
 
 | Workload | Observations | Result |
 |---|---:|---|
-| Generate all standard directory and image fixtures | 1 | 3.58 s wall, 2.03 s user CPU, 1.44 s system CPU; `/usr/bin/time -p` on the reference MacBook Air |
-| Generated fixture output | 1 | `du -sh`: 80M as reported by macOS; 20,000 top-level entries in the large-directory fixture |
-| Repeatability and safety | 2 | Two independently generated standard trees were byte-for-byte identical; reusing an existing destination was rejected without replacing its contents |
-| Fixture geometry validation | 1 | PNG small: 640×480; transparent-pattern PNG: 1200×800; orientation TIFF raw dimensions: 800×600, orientation tag 6 reported by `tiffinfo` |
+| Generate all standard directory and image fixtures | 1 | 3.99 s wall, 2.45 s user CPU, 1.50 s system CPU; `/usr/bin/time -p` on the reference MacBook Air |
+| Generated fixture output | 1 | `du -sh`: 81M as reported by macOS; 20,000 top-level entries in the large-directory fixture |
+| Repeatability and safety | 2 | Two runs of the complete current standard generator, including the sips-generated JPEG, were byte-for-byte identical; reusing an existing destination was rejected without replacing its contents |
+| Reference pattern validation | 1 | Explicit checkerboard, horizontal one-pixel lines and vertical one-pixel lines decoded to their expected alternating pixel values |
+| Orientation fixtures | 1 | `file` identified the dedicated-renderer JPEG as 800×600 with EXIF orientation upper-right (6); TIFF raw dimensions 800×600 and orientation 6 were reported by `tiffinfo` |
+| Other fixture geometry | 1 | PNG small: 640×480; transparent-pattern PNG: 1200×800 |
 
-Each is a single observation and is not summarized as a median or representative application value. Standard fixture generation writes 21,100 directory entries (the three fixture sizes total 21,100 entries, including directories) plus five synthetic images. Directories include regular files, subdirectories, deterministic size patterns, timestamps and Unicode names. Image references contain one-pixel alternating patterns, coordinate/grid lines and distinct corner markers. `--include-large-images` additionally creates 6000×4000 and 10000×8000 PNG patterns and is intentionally excluded from the standard generator timing above.
+Each is a single observation and is not summarized as a median or representative application value. Standard fixture generation writes 21,100 directory entries (the three fixture sizes total 21,100 entries, including directories) plus nine synthetic images. Directories include regular files, subdirectories, deterministic size patterns, timestamps and Unicode names. Lossless PNG references include dedicated checkerboard, horizontal-line and vertical-line patterns, coordinate/grid lines, asymmetric corner markers and transparency. The TIFF preserves an orientation tag; the JPEG carries EXIF orientation 6 and exercises the dedicated Leið image renderer. The JPEG is only for routing/orientation verification, not exact pixel comparison. `--include-large-images` additionally creates 6000×4000 and 10000×8000 PNG patterns and is intentionally excluded from the standard generator timing above. The JPEG is encoded with macOS `sips`; no third-party package is used.
 
 ## Application observations
 

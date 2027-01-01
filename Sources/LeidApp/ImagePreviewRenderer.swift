@@ -16,6 +16,7 @@ final class ImagePreviewRenderer {
     private var activeSubmissionSequence: UInt64?
     private var currentURL: URL?
     private var requestStartedAt: ContinuousClock.Instant?
+    private var rawDevelopmentRequestedAt: ContinuousClock.Instant?
     private var isRAWDevelopmentPending = false
     private var isRAWDevelopmentUnavailable = false
 
@@ -41,6 +42,7 @@ final class ImagePreviewRenderer {
         currentURL = url
         activeRequestID = requestID
         requestStartedAt = .now
+        rawDevelopmentRequestedAt = nil
         let sequence = Self.makeSubmissionSequence()
         activeSubmissionSequence = sequence
         isRAWDevelopmentPending = false
@@ -58,6 +60,7 @@ final class ImagePreviewRenderer {
         cancelActiveRequest()
         currentURL = nil
         activeRequestID = nil
+        rawDevelopmentRequestedAt = nil
         isRAWDevelopmentPending = false
         isRAWDevelopmentUnavailable = false
         contentController.showLoading(preservingInspection: preservingInspection)
@@ -89,15 +92,24 @@ final class ImagePreviewRenderer {
                                    preservingInspection: true)
             onReady?(requestID)
             logger.info("representation_applied id=\(requestID.uuidString, privacy: .public) type=\(representation.type.rawValue, privacy: .public) quality=\(representation.quality.rawValue, privacy: .public) width=\(representation.image.cgImage.width) height=\(representation.image.cgImage.height) allocation_bytes=\(representation.image.estimatedDecodedBytes ?? 0, privacy: .public) elapsed_ms=\(self.elapsedMillisecondsSinceRequestStart(), privacy: .public)")
+            if status == .developed, let rawDevelopmentRequestedAt {
+                logger.info("raw_development_applied id=\(requestID.uuidString, privacy: .public) request_to_application_ms=\(self.elapsedMilliseconds(since: rawDevelopmentRequestedAt), privacy: .public)")
+                self.rawDevelopmentRequestedAt = nil
+            }
         case .developmentState(let status):
             if case .developmentUnavailable = status {
                 isRAWDevelopmentPending = false
                 isRAWDevelopmentUnavailable = true
+                rawDevelopmentRequestedAt = nil
             }
-            if case .developing = status { isRAWDevelopmentPending = true }
+            if case .developing = status {
+                isRAWDevelopmentPending = true
+                if rawDevelopmentRequestedAt == nil { rawDevelopmentRequestedAt = .now }
+            }
             contentController.setDevelopmentStatus(status)
         case .failure(let message):
             isRAWDevelopmentPending = false
+            rawDevelopmentRequestedAt = nil
             if contentController.currentRepresentationType == .embeddedRAW {
                 isRAWDevelopmentUnavailable = true
                 contentController.setDevelopmentStatus(.developmentUnavailable(message))
@@ -112,7 +124,11 @@ final class ImagePreviewRenderer {
 
     private func elapsedMillisecondsSinceRequestStart() -> Int {
         guard let requestStartedAt else { return 0 }
-        let duration = requestStartedAt.duration(to: .now)
+        return elapsedMilliseconds(since: requestStartedAt)
+    }
+
+    private func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Int {
+        let duration = start.duration(to: .now)
         let components = duration.components
         return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
     }
@@ -133,6 +149,7 @@ final class ImagePreviewRenderer {
               contentController.currentRepresentationType == .embeddedRAW,
               let requestID = activeRequestID, let currentURL else { return }
         if trigger == .explicitCommand { isRAWDevelopmentUnavailable = false }
+        rawDevelopmentRequestedAt = .now
         let sequence = Self.makeSubmissionSequence()
         activeSubmissionSequence = sequence
         isRAWDevelopmentPending = true

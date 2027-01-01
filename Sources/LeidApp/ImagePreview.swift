@@ -1623,7 +1623,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         activeRenderer = .quickLook
         window.imageRendererIsActive = false
         window.contentViewController = quickLookRenderer
-        let available = quickLookRenderer.activate(url: url)
+        let available = quickLookRenderer.activate(url: url, requestID: requestID,
+                                                   requestStartedAt: requestStartedAt)
         guard state.showQuickLook(for: requestID) else { return }
         logger.debug("renderer_selected id=\(requestID.uuidString, privacy: .public) renderer=quicklook")
         if !available {

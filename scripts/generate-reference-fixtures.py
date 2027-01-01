@@ -4,6 +4,8 @@
 import argparse
 import os
 import struct
+import subprocess
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -13,10 +15,18 @@ def png_chunk(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
 
-def pixel(x: int, y: int, width: int, height: int, transparent: bool) -> bytes:
+def pixel(x: int, y: int, width: int, height: int, transparent: bool,
+          pattern: str = "combined") -> bytes:
     checker = (x + y) & 1 == 0
     corner = ((x < 32 or x >= width - 32) and (y < 32 or y >= height - 32))
-    if corner:
+    if pattern == "checkerboard":
+        shade = 255 if checker else 0
+        color = (shade, shade, shade)
+    elif pattern == "horizontal-lines":
+        color = (24, 80, 240) if y % 2 == 0 else (240, 210, 32)
+    elif pattern == "vertical-lines":
+        color = (24, 80, 240) if x % 2 == 0 else (240, 210, 32)
+    elif corner:
         color = (255 if x < width // 2 else 0, 255 if y < height // 2 else 0, 255)
     elif x % 100 == 0 or y % 100 == 0:
         color = (255, 32, 32)
@@ -29,7 +39,8 @@ def pixel(x: int, y: int, width: int, height: int, transparent: bool) -> bytes:
     return bytes((*color, alpha))
 
 
-def write_png(path: Path, width: int, height: int, transparent: bool = False) -> None:
+def write_png(path: Path, width: int, height: int, transparent: bool = False,
+              pattern: str = "combined") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     compressor = zlib.compressobj(level=6)
     with path.open("wb") as output:
@@ -37,7 +48,7 @@ def write_png(path: Path, width: int, height: int, transparent: bool = False) ->
         output.write(png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)))
         for y in range(height):
             row = bytearray([0])
-            row.extend(b"".join(pixel(x, y, width, height, transparent) for x in range(width)))
+            row.extend(b"".join(pixel(x, y, width, height, transparent, pattern) for x in range(width)))
             compressed = compressor.compress(row)
             if compressed:
                 output.write(png_chunk(b"IDAT", compressed))
@@ -83,6 +94,82 @@ def write_oriented_tiff(path: Path, width: int, height: int, orientation: int) -
             output.write(row)
 
 
+def exif_orientation_payload(orientation: int) -> bytes:
+    # TIFF IFD0 containing the standard Orientation tag (274).
+    tiff = (b"II" + struct.pack("<HIH", 42, 8, 1) + struct.pack("<HHI", 274, 3, 1) +
+            struct.pack("<H", orientation) + b"\0\0" + struct.pack("<I", 0))
+    return b"Exif\0\0" + tiff
+
+
+def jpeg_orientation(path: Path) -> int | None:
+    data = path.read_bytes()
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    offset = 2
+    while offset + 4 <= len(data):
+        if data[offset] != 0xFF:
+            return None
+        marker = data[offset + 1]
+        if marker in (0xDA, 0xD9):
+            return None
+        length = struct.unpack_from(">H", data, offset + 2)[0]
+        payload = data[offset + 4:offset + 2 + length]
+        if marker == 0xE1 and payload.startswith(b"Exif\0\0"):
+            tiff = payload[6:]
+            byte_order = "<" if tiff[:2] == b"II" else ">" if tiff[:2] == b"MM" else None
+            if byte_order is None:
+                return None
+            ifd_offset = struct.unpack_from(byte_order + "I", tiff, 4)[0]
+            count = struct.unpack_from(byte_order + "H", tiff, ifd_offset)[0]
+            for index in range(count):
+                entry = ifd_offset + 2 + index * 12
+                tag, field_type, values = struct.unpack_from(byte_order + "HHI", tiff, entry)
+                if tag == 274 and field_type == 3 and values == 1:
+                    return struct.unpack_from(byte_order + "H", tiff, entry + 8)[0]
+            return None
+        offset += 2 + length
+    return None
+
+
+def remove_jpeg_app1_segments(data: bytes) -> bytes:
+    if not data.startswith(b"\xff\xd8"):
+        raise RuntimeError("Expected a JPEG stream from sips")
+    output = bytearray(data[:2])
+    offset = 2
+    while offset + 4 <= len(data):
+        if data[offset] != 0xFF:
+            raise RuntimeError("Malformed JPEG marker stream")
+        marker = data[offset + 1]
+        if marker == 0xDA:
+            output.extend(data[offset:])
+            return bytes(output)
+        length = struct.unpack_from(">H", data, offset + 2)[0]
+        end = offset + 2 + length
+        if end > len(data):
+            raise RuntimeError("Malformed JPEG segment length")
+        if marker != 0xE1:
+            output.extend(data[offset:end])
+        offset = end
+    raise RuntimeError("JPEG stream did not contain image data")
+
+
+def write_oriented_jpeg(path: Path, width: int, height: int, orientation: int) -> None:
+    # sips supplies the JPEG encoding; a small EXIF APP1 segment gives it a
+    # controlled orientation without using a third-party image package.
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        source = Path(temporary) / "orientation-source.tiff"
+        write_oriented_tiff(source, width, height, orientation=1)
+        subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "100",
+                        str(source), "--out", str(path)], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    payload = exif_orientation_payload(orientation)
+    segment = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    encoded = remove_jpeg_app1_segments(path.read_bytes())
+    path.write_bytes(encoded[:2] + segment + encoded[2:])
+    if jpeg_orientation(path) != orientation:
+        raise RuntimeError("Could not validate EXIF orientation on the JPEG reference")
+
+
 def write_directory(parent: Path, name: str, entry_count: int) -> None:
     directory = parent / name
     directory.mkdir()
@@ -115,7 +202,11 @@ def main() -> None:
     write_png(images / "reference-small.png", 640, 480)
     write_png(images / "reference-viewport.png", 1920, 1080)
     write_png(images / "reference-portrait.png", 600, 900)
+    write_png(images / "reference-checkerboard-1px.png", 256, 256, pattern="checkerboard")
+    write_png(images / "reference-horizontal-lines-1px.png", 256, 256, pattern="horizontal-lines")
+    write_png(images / "reference-vertical-lines-1px.png", 256, 256, pattern="vertical-lines")
     write_oriented_tiff(images / "reference-orientation-6.tiff", 800, 600, orientation=6)
+    write_oriented_jpeg(images / "reference-dedicated-orientation-6.jpg", 800, 600, orientation=6)
     write_png(images / "reference-transparent.png", 1200, 800, transparent=True)
     if arguments.include_large_images:
         write_png(images / "reference-photo-6000x4000.png", 6_000, 4_000)

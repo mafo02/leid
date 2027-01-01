@@ -21,6 +21,17 @@ enum PreviewLoadingError: LocalizedError, Equatable {
     }
 }
 
+enum ImageDiagnosticFormatting {
+    static func dimensions(_ size: NSSize) -> String {
+        "\(dimension(size.width))x\(dimension(size.height))"
+    }
+
+    private static func dimension(_ value: CGFloat) -> String {
+        guard value.isFinite, value > 0, value < CGFloat(Int.max) else { return "unavailable" }
+        return String(Int(value.rounded(.towardZero)))
+    }
+}
+
 private struct RawEmbeddedPreviewMissing: Error {}
 
 enum ImageRepresentationQuality: String, Comparable, Sendable {
@@ -332,9 +343,9 @@ actor ImageLoadingCoordinator {
             let metadataTask = Task.detached(priority: .userInitiated) { try backend.geometry(request.url) }
             let geometry = try await metadataTask.value
             guard isCurrent(request) else { return }
-            logger.info("metadata_ready id=\(request.id.uuidString, privacy: .public) width=\(Int(geometry.pixelSize.width)) height=\(Int(geometry.pixelSize.height)) elapsed_ms=\(self.elapsedMilliseconds(since: metadataStart), privacy: .public)")
+            logger.info("metadata_ready id=\(request.id.uuidString, privacy: .public) dimensions=\(ImageDiagnosticFormatting.dimensions(geometry.pixelSize), privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: metadataStart), privacy: .public)")
             if let raw = geometry.rawMetadata {
-                logger.info("raw_metadata_ready id=\(request.id.uuidString, privacy: .public) format=\(raw.format.rawValue, privacy: .public) developed_dimensions=\(raw.developedPixelSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unknown", privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: metadataStart), privacy: .public)")
+                logger.info("raw_metadata_ready id=\(request.id.uuidString, privacy: .public) format=\(raw.format.rawValue, privacy: .public) developed_dimensions=\(raw.developedPixelSize.map(ImageDiagnosticFormatting.dimensions) ?? "unknown", privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: metadataStart), privacy: .public)")
             }
             await request.sink(request.id, .metadata(geometry))
 
@@ -505,11 +516,12 @@ actor ImageLoadingCoordinator {
             return
         }
         await request.sink(request.id, .developmentState(.developing))
-        let start = ContinuousClock.now
         do {
+            let decoderStart = ContinuousClock.now
             let image = try await decode(request) {
                 try backend.developRAW(request.url, metadata.developedPixelSize, request.retainedBytes)
             }
+            let decoderElapsedMilliseconds = elapsedMilliseconds(since: decoderStart)
             guard isCurrent(request) else { return }
             guard sourceIsCurrent(metadata.identity, url: request.url, backend: backend) else {
                 if trigger == .missingEmbeddedPreview {
@@ -530,7 +542,7 @@ actor ImageLoadingCoordinator {
                                                      image: image, quality: quality, type: .developedRAW,
                                                      sourceIdentity: metadata.identity,
                                                      geometryIsCompatible: compatible)
-            logger.info("raw_development_ready id=\(request.id.uuidString, privacy: .public) format=\(metadata.format.rawValue, privacy: .public) trigger=\(trigger.rawValue, privacy: .public) dimensions=\(image.cgImage.width)x\(image.cgImage.height, privacy: .public) allocation_bytes=\(allocation, privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: start), privacy: .public) geometry_compatible=\(compatible)")
+            logger.info("raw_development_ready id=\(request.id.uuidString, privacy: .public) format=\(metadata.format.rawValue, privacy: .public) trigger=\(trigger.rawValue, privacy: .public) dimensions=\(image.cgImage.width)x\(image.cgImage.height, privacy: .public) allocation_bytes=\(allocation, privacy: .public) decoder_elapsed_ms=\(decoderElapsedMilliseconds, privacy: .public) geometry_compatible=\(compatible)")
             await request.sink(request.id, .representation(representation, status: .developed))
         } catch is CancellationError {
             logger.info("raw_development_cancelled id=\(request.id.uuidString, privacy: .public) trigger=\(trigger.rawValue, privacy: .public)")
