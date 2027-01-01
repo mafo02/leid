@@ -62,6 +62,8 @@ private struct FailingTrackerAudioOutput: TrackerAudioOutput {
     #expect(TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/song.xM")))
     #expect(TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/song.S3M")))
     #expect(TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/song.it")))
+    #expect(TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/mod.song")))
+    #expect(TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/MOD.Classic Tune")))
     #expect(!TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/song.zip")))
     #expect(PreviewResourcePolicy.renderer(for: URL(fileURLWithPath: "/tmp/song.MOD")) == .tracker)
     #expect(PreviewResourcePolicy.renderer(for: URL(fileURLWithPath: "/tmp/song.zip")) == .quickLook)

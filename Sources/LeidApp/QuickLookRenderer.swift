@@ -33,7 +33,8 @@ enum TrackerModuleEligibility {
     private static let extensions: Set<String> = ["mod", "xm", "s3m", "it"]
 
     static func supports(_ url: URL) -> Bool {
-        extensions.contains(url.pathExtension.lowercased())
+        let filename = url.lastPathComponent.lowercased()
+        return filename.hasPrefix("mod.") || extensions.contains(url.pathExtension.lowercased())
     }
 }
 

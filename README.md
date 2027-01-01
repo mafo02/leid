@@ -68,7 +68,7 @@ Native development uses the system's default camera rendering and can differ fro
 
 ## Tracker module preview
 
-MOD, XM, S3M and IT files are recognised case-insensitively and use a dedicated native tracker renderer in the same preview window. Leið validates each resource with libxmp; extension recognition does not guarantee every variant will load. A successfully loaded module starts automatically. The renderer shows title, format, duration, channels, patterns, samples and instruments when available.
+MOD, XM, S3M and IT extensions are recognised case-insensitively and use a dedicated native tracker renderer in the same preview window. The classic case-insensitive `mod.` filename prefix is also recognised (for example, `mod.song`). Leið validates each resource with libxmp; name recognition does not guarantee every variant will load. A successfully loaded module starts automatically. The renderer shows title, format, duration, channels, patterns, samples and instruments when available.
 
 Use the native Play/Pause and Stop controls or the Preview menu. **P** toggles playback, **S** stops and returns to the beginning, and **Option-Left/Right** seeks by about five seconds. The progress control also seeks. Seeking keeps playing or paused intent and discards queued audio from the old position. Playback uses stereo signed 16-bit PCM at 48 kHz, rendered in 4,096-frame buffers with at most three buffers (about 256 ms) queued. Module input is limited to 32 MiB. libxmp duration and seek positions are estimates; sample-accurate seeking is not claimed.
 
