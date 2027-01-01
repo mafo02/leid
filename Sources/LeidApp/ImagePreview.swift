@@ -1479,9 +1479,18 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var isApplyingInitialFrame = false
     private var windowedInspection: WindowedInspectionSnapshot?
     private var fullscreenInspection: WindowedInspectionSnapshot?
+    private var retainedImageInspection: WindowedInspectionSnapshot?
     private var fullscreenState = PreviewFullscreenState()
     private var attachment = PreviewAttachmentState()
+    private var needsFullscreenRendererFinalization = false
+    private var isFullscreenFinalizationScheduled = false
     var isAttachedToBrowser: Bool { attachment.isAttached }
+    var previewWindow: ImagePreviewWindow { window }
+    var rendererKind: PreviewRendererKind { activeRenderer }
+    var inspectionSnapshot: WindowedInspectionSnapshot { contentController.inspectionSnapshot }
+    var isPeekVisible: Bool { contentController.isPeekVisible }
+    var isQuickLookRendererDisposed: Bool { quickLookRenderer.isDisposed }
+    var isInitialPresentationPending: Bool { initialSizing.isPresentationPending }
 
     init(owner: BrowserViewController, coordinator: ImageLoadingCoordinator = .shared) {
         self.owner = owner
@@ -1520,8 +1529,10 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         }
         imageRenderer.onReady = { [weak self] requestID in
             guard let self, self.state.showImage(for: requestID) else { return }
-            if self.fullscreenState.phase == .fullscreen {
-                self.contentController.fullscreenPresentationDidChange()
+            if self.needsFullscreenRendererFinalization,
+               self.fullscreenState.phase == .fullscreen,
+               !self.isFullscreenFinalizationScheduled {
+                self.finalizeFullscreenRendererPresentation()
             }
         }
         imageRenderer.onFailure = { [weak self] requestID, _ in
@@ -1569,19 +1580,27 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private func activateImageRenderer(url: URL, requestID: UUID,
                                        isNewPreviewSession: Bool, preservingInspection: Bool) {
+        let isReturningFromQuickLook = activeRenderer == .quickLook
         quickLookRenderer.deactivate()
+        if isReturningFromQuickLook {
+            contentController.restoreInspection(retainedImageInspection ?? windowedInspection ?? contentController.inspectionSnapshot)
+            retainedImageInspection = nil
+        }
         activeRenderer = .image
         window.imageRendererIsActive = true
         window.contentViewController = contentController
         switch fullscreenState.phase {
         case .windowed:
+            needsFullscreenRendererFinalization = false
             contentController.fullscreenPresentationDidCancel()
         case .entering, .fullscreen:
+            needsFullscreenRendererFinalization = true
             contentController.fullscreenPresentationWillBegin()
-            contentController.activateFullscreenFit()
         case .exiting:
+            needsFullscreenRendererFinalization = true
             break
         }
+        if isNewPreviewSession { sizeAndCenterWindowForNewSession() }
         imageRenderer.activate(url: url, requestID: requestID, preservingInspection: preservingInspection)
         logger.debug("renderer_selected id=\(requestID.uuidString, privacy: .public) renderer=image")
         if isNewPreviewSession {
@@ -1593,7 +1612,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private func activateQuickLookRenderer(url: URL, requestID: UUID,
                                            isNewPreviewSession: Bool, preservingInspection: Bool) {
+        if activeRenderer == .image {
+            let current = contentController.inspectionSnapshot
+            retainedImageInspection = fullscreenState.phase != .windowed && current.mode != .manual
+                ? (windowedInspection ?? current)
+                : current
+        }
         contentController.dismissPeek()
+        needsFullscreenRendererFinalization = false
         imageRenderer.deactivate(preservingInspection: preservingInspection)
         activeRenderer = .quickLook
         window.imageRendererIsActive = false
@@ -1633,7 +1659,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         presentationBudgetTask = nil
         initialSizing.invalidate()
         currentURL = nil
-        quickLookRenderer.deactivate()
+        quickLookRenderer.dispose()
         imageRenderer.close()
         window.close()
     }
@@ -1644,7 +1670,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         presentationBudgetTask = nil
         initialSizing.invalidate()
         currentURL = nil
-        quickLookRenderer.deactivate()
+        quickLookRenderer.dispose()
         imageRenderer.close()
         owner?.previewDidDismiss(self)
     }
@@ -1750,7 +1776,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
 
     private func targetScreen() -> NSScreen? {
         let screens = NSScreen.screens
-        guard let browserWindow = owner?.view.window else { return NSScreen.main }
+        guard let browserWindow = owner?.viewIfLoaded?.window else { return NSScreen.main }
         let geometries = screens.map { PreviewWindowPlacement.ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
         let chosenVisible = PreviewWindowPlacement.visibleFrame(for: browserWindow.frame, screens: geometries,
                                                                 preferredScreenFrame: browserWindow.screen?.frame)
@@ -1776,7 +1802,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let canBecomeMain = window.canBecomeMain
         let canBecomeKey = window.canBecomeKey
         let appIsActive = NSApp.isActive
-        let browserWindow = owner?.view.window
+        let browserWindow = owner?.viewIfLoaded?.window
         let browserIsVisible = browserWindow?.isVisible ?? false
         let browserIsKey = browserWindow?.isKeyWindow ?? false
         let browserIsMain = browserWindow?.isMainWindow ?? false
@@ -1789,7 +1815,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     @objc private func observeWindowActivation(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         let isPreview = window === self.window
-        let isBrowser = window === owner?.view.window
+        let isBrowser = window === owner?.viewIfLoaded?.window
         guard isPreview || isBrowser else { return }
         let role = isPreview ? "preview" : "browser"
         let transition: String
@@ -1815,7 +1841,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     }
 
     func windowWillStartLiveResize(_ notification: Notification) {
-        guard !window.styleMask.contains(.fullScreen) else { return }
+        guard activeRenderer == .image, !window.styleMask.contains(.fullScreen) else { return }
         liveResizeStartSize = window.frame.size
         liveResizeStartAnchor = contentController.currentSourceAnchorAtViewportCenter
     }
@@ -1829,7 +1855,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         if !isApplyingInitialFrame && !window.styleMask.contains(.fullScreen) {
             initialSizing.userDidChangeWindow()
         }
-        guard PreviewResizePolicy.isActualUserResize(liveResizeStarted: liveResizeStartSize != nil,
+        guard activeRenderer == .image,
+              PreviewResizePolicy.isActualUserResize(liveResizeStarted: liveResizeStartSize != nil,
                                                      isFullscreen: window.styleMask.contains(.fullScreen),
                                                      startSize: liveResizeStartSize,
                                                      currentSize: window.frame.size) else { return }
@@ -1842,8 +1869,10 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         liveResizeStartAnchor = nil
         fullscreenState.willEnter()
         initialSizing.invalidate()
+        windowedInspection = contentController.inspectionSnapshot
         if activeRenderer == .image {
-            windowedInspection = contentController.inspectionSnapshot
+            retainedImageInspection = nil
+            needsFullscreenRendererFinalization = false
             contentController.fullscreenPresentationWillBegin()
             contentController.activateFullscreenFit()
         }
@@ -1853,10 +1882,13 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     func windowDidEnterFullScreen(_ notification: Notification) {
         fullscreenState.didEnter()
         logWindowState("did-enter-fullscreen")
+        isFullscreenFinalizationScheduled = true
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.fullscreenState.phase == .fullscreen,
+            guard let self else { return }
+            self.isFullscreenFinalizationScheduled = false
+            guard self.fullscreenState.phase == .fullscreen,
                   self.activeRenderer == .image else { return }
-            self.contentController.fullscreenPresentationDidChange()
+            self.finalizeFullscreenRendererPresentation()
         }
         if fullscreenState.dismissalPending { window.toggleFullScreen(nil) }
     }
@@ -1869,6 +1901,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         if activeRenderer == .image { contentController.fullscreenPresentationDidCancel() }
         fullscreenInspection = contentController.inspectionSnapshot
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
+        if activeRenderer == .quickLook { retainedImageInspection = windowedInspection }
         logWindowState("will-exit-fullscreen")
     }
 
@@ -1878,7 +1911,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.didExit()
         logWindowState("did-exit-fullscreen")
-        if activeRenderer == .image { contentController.fullscreenPresentationDidChange() }
+        if activeRenderer == .image { finalizeFullscreenRendererPresentation() }
         if shouldDismiss { dismiss() }
     }
 
@@ -1887,12 +1920,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let shouldDismiss = fullscreenState.didExit()
         logWindowState("failed-to-enter-fullscreen")
         if let snapshot = windowedInspection { contentController.restoreInspection(snapshot) }
+        if activeRenderer == .quickLook { retainedImageInspection = windowedInspection }
         windowedInspection = nil
         fullscreenInspection = nil
         if shouldDismiss { dismiss() }
     }
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
         if let snapshot = fullscreenInspection { contentController.restoreInspection(snapshot) }
+        if activeRenderer == .quickLook { retainedImageInspection = fullscreenInspection }
         fullscreenInspection = nil
         let shouldDismiss = fullscreenState.exitFailed()
         logWindowState("failed-to-exit-fullscreen")
@@ -1904,6 +1939,12 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             guard fullscreenState.requestDismissal() else { return }
             if fullscreenState.phase == .fullscreen { window.toggleFullScreen(nil) }
         } else { dismiss() }
+    }
+
+    private func finalizeFullscreenRendererPresentation() {
+        guard activeRenderer == .image else { return }
+        contentController.fullscreenPresentationDidChange()
+        needsFullscreenRendererFinalization = false
     }
 
     func windowDidChangeBackingProperties(_ notification: Notification) {

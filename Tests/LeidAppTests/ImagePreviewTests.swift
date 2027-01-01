@@ -1162,6 +1162,10 @@ import UniformTypeIdentifiers
     window.contentViewController = imageController
     #expect(imageController.inspectionSnapshot == retainedInspection)
     #expect(imageController.currentRepresentationType == nil)
+    renderer.dispose()
+    #expect(renderer.isDisposed)
+    #expect(!renderer.activate(url: first))
+    renderer.dispose()
     window.close()
 }
 
@@ -1191,6 +1195,196 @@ import UniformTypeIdentifiers
                                     isARepeat: false, keyCode: 13)!
     window.sendEvent(commandW)
     #expect(commonCommandCount == 1)
+}
+
+@Test @MainActor func productionImageSessionCentresItsProvisionalFrameBeforeMetadataAndPresentsAdaptively() async throws {
+    _ = NSApplication.shared
+    let geometryGate = DecodeTestGate()
+    let image = try makeSyntheticPreviewImage(width: 120, height: 80)
+    let backend = ImageLoadingBackend(
+        geometry: { _ in
+            geometryGate.blockUntilReleased()
+            return PreviewImageGeometry(pixelSize: NSSize(width: 120, height: 80))
+        },
+        decode: { _, _ in image }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let session = ImagePreviewController(owner: BrowserViewController(), coordinator: coordinator)
+    defer { session.dismiss() }
+
+    session.present(url: URL(fileURLWithPath: "/tmp/provisional-session.png"))
+    await geometryGate.waitUntilStarted()
+    let provisionalFrame = session.previewWindow.frame
+    if let visibleFrame = NSScreen.main?.visibleFrame {
+        let expected = PreviewWindowPlacement.initialOuterFrame(within: visibleFrame)
+        #expect(abs(provisionalFrame.minX - expected.minX) <= 1)
+        #expect(abs(provisionalFrame.minY - expected.minY) <= 1)
+        #expect(abs(provisionalFrame.width - expected.width) <= 1)
+        #expect(abs(provisionalFrame.height - expected.height) <= 1)
+    }
+
+    geometryGate.release()
+    await coordinator.waitUntilIdle()
+    #expect(session.previewWindow.isVisible)
+    #expect(session.rendererKind == .image)
+    if let screen = NSScreen.main {
+        let expected = PreviewAdaptiveSizing.frame(imagePixelSize: NSSize(width: 120, height: 80),
+                                                   backingScale: screen.backingScaleFactor,
+                                                   visibleFrame: screen.visibleFrame)
+        let finalFrame = session.previewWindow.frame
+        let isAdaptiveFrame = abs(finalFrame.width - expected.width) <= 1 &&
+            abs(finalFrame.height - expected.height) <= 1
+        let isFrozenProvisionalFrame = abs(finalFrame.width - provisionalFrame.width) <= 1 &&
+            abs(finalFrame.height - provisionalFrame.height) <= 1
+        #expect(isAdaptiveFrame || isFrozenProvisionalFrame)
+    }
+}
+
+@Test @MainActor func productionSessionPreservesNaturalFitAndManualMagnificationAcrossQuickLookFullscreenTransitions() async throws {
+    _ = NSApplication.shared
+    let image = try makeSyntheticPreviewImage(width: 120, height: 80)
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 120, height: 80)) },
+        decode: { _, _ in image }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let owner = BrowserViewController()
+    let session = ImagePreviewController(owner: owner, coordinator: coordinator)
+    defer { session.dismiss() }
+    let firstImage = URL(fileURLWithPath: "/tmp/session-first.png")
+    let secondImage = URL(fileURLWithPath: "/tmp/session-second.png")
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let document = root.appendingPathComponent("session.pdf")
+    try Data("Quick Look session resource".utf8).write(to: document)
+
+    session.present(url: firstImage)
+    await coordinator.waitUntilIdle()
+    await waitForImageRepresentation(in: session)
+    await waitForInitialPresentation(of: session)
+    #expect(session.inspectionSnapshot.mode == .naturalFit)
+    session.present(url: document, preservingInspection: true)
+    #expect(session.rendererKind == .quickLook)
+
+    session.windowWillStartLiveResize(Notification(name: NSWindow.willStartLiveResizeNotification,
+                                                    object: session.previewWindow))
+    session.previewWindow.setContentSize(NSSize(width: 780, height: 610))
+    session.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: session.previewWindow))
+    #expect(session.inspectionSnapshot.mode == .naturalFit)
+
+    session.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification,
+                                                    object: session.previewWindow))
+    session.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification,
+                                                   object: session.previewWindow))
+    session.present(url: secondImage, preservingInspection: true)
+    await coordinator.waitUntilIdle()
+    await waitForImageRepresentation(in: session)
+    #expect(session.rendererKind == .image)
+    #expect(session.inspectionSnapshot.mode == .naturalFit)
+
+    let imageController = try #require(session.previewWindow.contentViewController as? ImagePreviewContentController)
+    imageController.performCommand(.oneToOne)
+    #expect(imageController.handle(keyCode: 126, modifiers: [.command], characters: "", unmodifiedCharacters: ""))
+    let manualSnapshot = session.inspectionSnapshot
+    #expect(manualSnapshot.mode == .manual)
+
+    session.present(url: document, preservingInspection: true)
+    session.present(url: secondImage, preservingInspection: true)
+    await coordinator.waitUntilIdle()
+    await waitForImageRepresentation(in: session)
+    #expect(session.inspectionSnapshot == manualSnapshot)
+}
+
+@MainActor
+private func waitForInitialPresentation(of session: ImagePreviewController) async {
+    for _ in 0..<100 where session.isInitialPresentationPending {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@MainActor
+private func waitForImageRepresentation(in session: ImagePreviewController) async {
+    for _ in 0..<100 where (session.previewWindow.contentViewController as? ImagePreviewContentController)?.currentRepresentationQuality == nil {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@Test @MainActor func productionFullscreenProgressiveUpgradePreservesPeekMagnificationAndInspectedPosition() async throws {
+    _ = NSApplication.shared
+    let fullDecodeGate = DecodeTestGate()
+    let reduced = try makeSyntheticPreviewImage(width: 1000, height: 750)
+    let full = try makeSyntheticPreviewImage(width: 1600, height: 1200)
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 4000, height: 3000)) },
+        decode: { _, quality in
+            if quality == .full { fullDecodeGate.blockUntilReleased(); return full }
+            return reduced
+        }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let session = ImagePreviewController(owner: BrowserViewController(), coordinator: coordinator)
+    defer { fullDecodeGate.release(); session.dismiss() }
+    session.present(url: URL(fileURLWithPath: "/tmp/progressive-session.png"))
+    await fullDecodeGate.waitUntilStarted()
+    let imageController = try #require(session.previewWindow.contentViewController as? ImagePreviewContentController)
+    #expect(imageController.currentRepresentationQuality == .reduced)
+
+    session.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification,
+                                                    object: session.previewWindow))
+    session.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification,
+                                                   object: session.previewWindow))
+    try await Task.sleep(for: .milliseconds(5))
+    imageController.performCommand(.oneToOne)
+    #expect(imageController.handle(keyCode: 124, modifiers: [.option], characters: "", unmodifiedCharacters: ""))
+    #expect(imageController.pressPeek(isRepeat: false, pointerInWindow: NSPoint(x: 200, y: 180)))
+    let magnification = imageController.currentMagnification
+    let inspectedAnchor = imageController.currentSourceAnchorAtViewportCenter
+    let frame = session.previewWindow.frame
+
+    fullDecodeGate.release()
+    await coordinator.waitUntilIdle()
+    #expect(imageController.currentRepresentationQuality == .full)
+    #expect(imageController.isPeekVisible)
+    #expect(imageController.currentMagnification == magnification)
+    #expect(session.inspectionSnapshot.mode == .manual)
+    #expect(session.previewWindow.frame == frame)
+    #expect(abs(imageController.currentSourceAnchorAtViewportCenter!.x - inspectedAnchor!.x) < 0.001)
+    #expect(abs(imageController.currentSourceAnchorAtViewportCenter!.y - inspectedAnchor!.y) < 0.001)
+}
+
+@Test @MainActor func productionImageSessionDisposesInactiveQuickLookViewExactlyOnSessionClose() async throws {
+    _ = NSApplication.shared
+    let root = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let document = root.appendingPathComponent("quicklook.txt")
+    try Data("Quick Look lifecycle".utf8).write(to: document)
+    let image = try makeSyntheticPreviewImage(width: 100, height: 80)
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 100, height: 80)) },
+        decode: { _, _ in image }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let session = ImagePreviewController(owner: BrowserViewController(), coordinator: coordinator)
+
+    session.present(url: document)
+    #expect(session.rendererKind == .quickLook)
+    session.present(url: URL(fileURLWithPath: "/tmp/disposal-session.png"), preservingInspection: true)
+    await coordinator.waitUntilIdle()
+    await waitForImageRepresentation(in: session)
+    #expect(session.rendererKind == .image)
+    #expect(!session.isQuickLookRendererDisposed)
+
+    session.present(url: document, preservingInspection: true)
+    #expect(session.rendererKind == .quickLook)
+    session.present(url: URL(fileURLWithPath: "/tmp/disposal-session-again.png"), preservingInspection: true)
+    await coordinator.waitUntilIdle()
+    await waitForImageRepresentation(in: session)
+    #expect(session.rendererKind == .image)
+
+    session.dismiss()
+    #expect(session.isQuickLookRendererDisposed)
+    session.dismiss()
+    #expect(session.isQuickLookRendererDisposed)
 }
 
 @Test func imageLoaderDecodesJpegAndPngWithExpectedAspectRatio() async throws {

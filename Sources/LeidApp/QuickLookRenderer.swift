@@ -32,12 +32,14 @@ final class QuickLookPreviewRenderer: NSViewController {
     private let previewView: QLPreviewView?
     private let messageLabel = NSTextField(labelWithString: "")
     private(set) var currentURL: URL?
+    private(set) var isDisposed = false
 
     var isAvailable: Bool { previewView != nil }
 
     init() {
         previewView = QLPreviewView(frame: .zero, style: .normal)
         super.init(nibName: nil, bundle: nil)
+        previewView?.shouldCloseWithWindow = false
     }
 
     required init?(coder: NSCoder) { nil }
@@ -49,7 +51,7 @@ final class QuickLookPreviewRenderer: NSViewController {
 
         if let previewView {
             previewView.translatesAutoresizingMaskIntoConstraints = false
-            previewView.shouldCloseWithWindow = true
+            previewView.shouldCloseWithWindow = false
             root.addSubview(previewView)
             NSLayoutConstraint.activate([
                 previewView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -75,6 +77,7 @@ final class QuickLookPreviewRenderer: NSViewController {
 
     @discardableResult
     func activate(url: URL) -> Bool {
+        guard !isDisposed else { return false }
         guard let previewView else {
             currentURL = nil
             return false
@@ -87,11 +90,22 @@ final class QuickLookPreviewRenderer: NSViewController {
     }
 
     func deactivate() {
+        guard !isDisposed else { return }
         let hadItem = currentURL != nil
         currentURL = nil
         guard let previewView else { return }
         previewView.previewItem = nil
         previewView.refreshPreviewItem()
         if hadItem { logger.debug("renderer_deactivated renderer=quicklook") }
+    }
+
+    func dispose() {
+        guard !isDisposed else { return }
+        deactivate()
+        if let previewView {
+            previewView.close()
+        }
+        isDisposed = true
+        logger.debug("renderer_disposed renderer=quicklook")
     }
 }
