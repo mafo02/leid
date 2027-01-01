@@ -14,6 +14,12 @@ mkdir -p "$APP_PATH/Contents/MacOS"
 cp "$EXECUTABLE" "$APP_PATH/Contents/MacOS/LeidApp"
 chmod +x "$APP_PATH/Contents/MacOS/LeidApp"
 
+mkdir -p "$APP_PATH/Contents/Resources/Licenses"
+cp docs/licenses/THIRD_PARTY_NOTICES.md "$APP_PATH/Contents/Resources/Third-Party-Notices.md"
+cp docs/licenses/libxmp-4.7.4-COPYING.txt "$APP_PATH/Contents/Resources/Licenses/"
+cp docs/licenses/libxmp-4.7.4-CREDITS.txt "$APP_PATH/Contents/Resources/Licenses/"
+cp docs/licenses/libxmp-prowizard-LICENSE.txt "$APP_PATH/Contents/Resources/Licenses/"
+
 cat > "$APP_PATH/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

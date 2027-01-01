@@ -423,6 +423,7 @@ enum PreviewPresentation: Equatable {
     case loading(UUID)
     case image(UUID)
     case quickLook(UUID)
+    case tracker(UUID)
     case error(UUID)
 }
 
@@ -432,7 +433,7 @@ struct PreviewStateMachine: Equatable {
     var activeRequestID: UUID? {
         switch presentation {
         case .closed: nil
-        case .loading(let id), .image(let id), .quickLook(let id), .error(let id): id
+        case .loading(let id), .image(let id), .quickLook(let id), .tracker(let id), .error(let id): id
         }
     }
 
@@ -462,6 +463,13 @@ struct PreviewStateMachine: Equatable {
     mutating func showQuickLook(for id: UUID) -> Bool {
         guard presentation == .loading(id) else { return false }
         presentation = .quickLook(id)
+        return true
+    }
+
+    @discardableResult
+    mutating func showTracker(for id: UUID) -> Bool {
+        guard presentation == .loading(id) else { return false }
+        presentation = .tracker(id)
         return true
     }
 
@@ -1340,9 +1348,12 @@ final class ImagePreviewWindow: NSWindow {
     var dismissAction: (() -> Void)?
     var navigateAction: ((PreviewImageNavigationDirection) -> Void)?
     var toggleFullscreenAction: (() -> Void)?
+    var toggleTrackerPlaybackAction: (() -> Void)?
+    var stopTrackerPlaybackAction: (() -> Void)?
     var commonKeyDown: ((NSEvent) -> Bool)?
     var commonKeyUp: ((NSEvent) -> Bool)?
     var imageRendererIsActive = true
+    var trackerRendererIsActive = false
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -1363,10 +1374,17 @@ final class ImagePreviewWindow: NSWindow {
         super.sendEvent(event)
     }
 
+    override func performClose(_ sender: Any?) {
+        if let dismissAction { dismissAction() }
+        else { super.performClose(sender) }
+    }
+
     @objc func previousImage(_ sender: Any?) { navigateAction?(.previous) }
     @objc func nextImage(_ sender: Any?) { navigateAction?(.next) }
     @objc func dismissPreview(_ sender: Any?) { dismissAction?() }
     @objc func togglePreviewFullscreen(_ sender: Any?) { toggleFullscreenAction?() }
+    @objc func toggleTrackerPlayback(_ sender: Any?) { toggleTrackerPlaybackAction?() }
+    @objc func stopTrackerPlayback(_ sender: Any?) { stopTrackerPlaybackAction?() }
     @objc func previewFit(_ sender: Any?) {
         guard imageRendererIsActive else { return }
         (contentViewController as? ImagePreviewContentController)?.performCommand(.fit)
@@ -1385,6 +1403,10 @@ final class ImagePreviewWindow: NSWindow {
     }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if [#selector(toggleTrackerPlayback(_:)), #selector(stopTrackerPlayback(_:))]
+            .contains(where: { $0 == menuItem.action }) {
+            return trackerRendererIsActive
+        }
         if menuItem.action == #selector(developRAW(_:)) {
             return imageRendererIsActive &&
                 (contentViewController as? ImagePreviewContentController)?.currentRepresentationType == .embeddedRAW
@@ -1471,6 +1493,9 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private let imageRenderer: ImagePreviewRenderer
     private var contentController: ImagePreviewContentController { imageRenderer.contentController }
     private let quickLookRenderer = QuickLookPreviewRenderer()
+    private var trackerRenderer: TrackerPreviewRenderer?
+    private var rendererTransitionTask: Task<Void, Never>?
+    private var rendererTransitionToken: UUID?
     private var activeRenderer: PreviewRendererKind = .image
     private var state = PreviewStateMachine()
     private var currentURL: URL?
@@ -1491,6 +1516,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     var inspectionSnapshot: WindowedInspectionSnapshot { contentController.inspectionSnapshot }
     var isPeekVisible: Bool { contentController.isPeekVisible }
     var isQuickLookRendererDisposed: Bool { quickLookRenderer.isDisposed }
+    var isTrackerRendererDisposed: Bool { trackerRenderer?.isDisposed ?? false }
     var isInitialPresentationPending: Bool { initialSizing.isPresentationPending }
 
     init(owner: BrowserViewController, coordinator: ImageLoadingCoordinator = .shared) {
@@ -1522,6 +1548,8 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         window.dismissAction = { [weak self] in self?.dismissFromAnyPresentation() }
         window.navigateAction = { [weak self] direction in self?.navigateImage(direction) }
         window.toggleFullscreenAction = { [weak self] in self?.toggleFullscreen() }
+        window.toggleTrackerPlaybackAction = { [weak self] in self?.trackerRenderer?.togglePlayback() }
+        window.stopTrackerPlaybackAction = { [weak self] in self?.trackerRenderer?.stopPlayback() }
         window.commonKeyDown = { [weak self] event in self?.handleCommonKeyDown(event) ?? false }
         window.commonKeyUp = { [weak self] event in self?.handleCommonKeyUp(event) ?? false }
         window.contentViewController = contentController
@@ -1568,28 +1596,83 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
             initialSizing.invalidate()
         }
         window.title = url.lastPathComponent
-        switch PreviewResourcePolicy.renderer(for: url) {
+        let destinationRenderer = PreviewResourcePolicy.renderer(for: url)
+        if (activeRenderer == .tracker && destinationRenderer != .tracker) || rendererTransitionTask != nil {
+            scheduleRendererTransition(destinationRenderer, url: url, requestID: requestID,
+                                       isNewPreviewSession: isNewPreviewSession,
+                                       preservingInspection: effectivePreservation)
+            return
+        }
+        activateRenderer(destinationRenderer, url: url, requestID: requestID,
+                         isNewPreviewSession: isNewPreviewSession,
+                         preservingInspection: effectivePreservation)
+    }
+
+    private func scheduleRendererTransition(_ renderer: PreviewRendererKind, url: URL,
+                                            requestID: UUID, isNewPreviewSession: Bool,
+                                            preservingInspection: Bool) {
+        let previousTask = rendererTransitionTask
+        let token = UUID()
+        rendererTransitionToken = token
+        rendererTransitionTask = Task { [weak self] in
+            await previousTask?.value
+            guard let self, self.state.activeRequestID == requestID else {
+                if self?.rendererTransitionToken == token { self?.rendererTransitionTask = nil }
+                return
+            }
+            if self.activeRenderer == .tracker && renderer != .tracker {
+                await self.trackerRenderer?.deactivate()
+            }
+            guard self.state.activeRequestID == requestID else {
+                if self.rendererTransitionToken == token { self.rendererTransitionTask = nil }
+                return
+            }
+            self.activateRenderer(renderer, url: url, requestID: requestID,
+                                  isNewPreviewSession: isNewPreviewSession,
+                                  preservingInspection: preservingInspection)
+            if self.rendererTransitionToken == token {
+                self.rendererTransitionToken = nil
+                self.rendererTransitionTask = nil
+            }
+        }
+    }
+
+    private func activateRenderer(_ renderer: PreviewRendererKind, url: URL, requestID: UUID,
+                                  isNewPreviewSession: Bool, preservingInspection: Bool) {
+        switch renderer {
         case .image:
             activateImageRenderer(url: url, requestID: requestID,
                                   isNewPreviewSession: isNewPreviewSession,
-                                  preservingInspection: effectivePreservation)
+                                  preservingInspection: preservingInspection)
         case .quickLook:
             activateQuickLookRenderer(url: url, requestID: requestID,
                                       isNewPreviewSession: isNewPreviewSession,
-                                      preservingInspection: !isNewPreviewSession || effectivePreservation)
+                                      preservingInspection: !isNewPreviewSession || preservingInspection)
+        case .tracker:
+            activateTrackerRenderer(url: url, requestID: requestID,
+                                    isNewPreviewSession: isNewPreviewSession,
+                                    preservingInspection: preservingInspection)
         }
+    }
+
+    private func trackerRendererForActivation() -> TrackerPreviewRenderer {
+        if let trackerRenderer { return trackerRenderer }
+        let renderer = TrackerPreviewRenderer()
+        trackerRenderer = renderer
+        return renderer
     }
 
     private func activateImageRenderer(url: URL, requestID: UUID,
                                        isNewPreviewSession: Bool, preservingInspection: Bool) {
-        let isReturningFromQuickLook = activeRenderer == .quickLook
+        let isReturningFromOtherRenderer = activeRenderer != .image
         quickLookRenderer.deactivate()
-        if isReturningFromQuickLook {
+        if isReturningFromOtherRenderer {
             contentController.restoreInspection(retainedImageInspection ?? windowedInspection ?? contentController.inspectionSnapshot)
             retainedImageInspection = nil
         }
         activeRenderer = .image
         window.imageRendererIsActive = true
+        window.trackerRendererIsActive = false
         window.contentViewController = contentController
         switch fullscreenState.phase {
         case .windowed:
@@ -1622,6 +1705,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         imageRenderer.deactivate(preservingInspection: preservingInspection)
         activeRenderer = .quickLook
         window.imageRendererIsActive = false
+        window.trackerRendererIsActive = false
         window.contentViewController = quickLookRenderer
         let available = quickLookRenderer.activate(url: url, requestID: requestID,
                                                    requestStartedAt: requestStartedAt)
@@ -1635,6 +1719,30 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         } else {
             window.makeKeyAndOrderFront(nil)
         }
+    }
+
+    private func activateTrackerRenderer(url: URL, requestID: UUID,
+                                         isNewPreviewSession: Bool, preservingInspection: Bool) {
+        if activeRenderer == .image {
+            retainedImageInspection = contentController.inspectionSnapshot
+        }
+        contentController.dismissPeek()
+        needsFullscreenRendererFinalization = false
+        quickLookRenderer.deactivate()
+        imageRenderer.deactivate(preservingInspection: preservingInspection)
+        let trackerRenderer = trackerRendererForActivation()
+        activeRenderer = .tracker
+        window.imageRendererIsActive = false
+        window.trackerRendererIsActive = true
+        window.contentViewController = trackerRenderer
+        guard state.showTracker(for: requestID) else { return }
+        logger.debug("renderer_selected id=\(requestID.uuidString, privacy: .public) renderer=tracker")
+        trackerRenderer.activate(dataURL: url, resourceName: url.lastPathComponent, requestID: requestID)
+        if isNewPreviewSession {
+            sizeAndCenterWindowForNewSession()
+            initialSizing.complete(requestID: requestID)
+        }
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func presentQuickLookInitialWindow(requestID: UUID) {
@@ -1662,7 +1770,13 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         currentURL = nil
         quickLookRenderer.dispose()
         imageRenderer.close()
-        window.close()
+        if let trackerRenderer {
+            Task { [weak self] in
+                guard let self else { return }
+                await trackerRenderer.dispose()
+                self.window.close()
+            }
+        } else { window.close() }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1673,6 +1787,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         currentURL = nil
         quickLookRenderer.dispose()
         imageRenderer.close()
+        if let trackerRenderer { Task { await trackerRenderer.dispose() } }
         owner?.previewDidDismiss(self)
     }
 
@@ -1702,6 +1817,24 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         }
         if modifiers == [.command], event.keyCode == 13 {
             dismissFromAnyPresentation()
+            return true
+        }
+
+        if activeRenderer == .tracker,
+           let trackerCommand = TrackerKeyboardCommand.command(keyCode: event.keyCode,
+                                                               unmodifiedCharacters: unmodifiedCharacters,
+                                                               modifiers: modifiers,
+                                                               isRepeat: event.isARepeat) {
+            switch trackerCommand {
+            case .togglePlayback:
+                trackerRenderer?.togglePlayback()
+            case .stopPlayback:
+                trackerRenderer?.stopPlayback()
+            case .seekBackward:
+                trackerRenderer?.seek(by: -5_000)
+            case .seekForward:
+                trackerRenderer?.seek(by: 5_000)
+            }
             return true
         }
         if modifiers.isEmpty, event.keyCode == 49 {

@@ -93,6 +93,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         previewMenu.addItem(menuItem("Fit to Viewport", action: #selector(ImagePreviewWindow.previewFit(_:)), key: "0"))
         previewMenu.addItem(menuItem("Pixel-Accurate 1:1", action: #selector(ImagePreviewWindow.previewOneToOne(_:)), key: "1"))
         previewMenu.addItem(menuItem("Develop RAW", action: #selector(ImagePreviewWindow.developRAW(_:)), key: "d"))
+        previewMenu.addItem(.separator())
+        previewMenu.addItem(menuItem("Play / Pause Module", action: #selector(ImagePreviewWindow.toggleTrackerPlayback(_:)), key: "p", modifiers: []))
+        previewMenu.addItem(menuItem("Stop Module", action: #selector(ImagePreviewWindow.stopTrackerPlayback(_:)), key: "s", modifiers: []))
         previewMenu.addItem(menuItem("Toggle Fullscreen", action: #selector(ImagePreviewWindow.togglePreviewFullscreen(_:)), key: "f", modifiers: [.control, .command]))
         previewMenuItem.submenu = previewMenu
         mainMenu.addItem(previewMenuItem)

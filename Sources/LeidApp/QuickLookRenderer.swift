@@ -5,11 +5,14 @@ import QuickLookUI
 enum PreviewRendererKind: Equatable {
     case image
     case quickLook
+    case tracker
 }
 
 enum PreviewResourcePolicy {
     static func renderer(for url: URL) -> PreviewRendererKind {
-        ImagePreviewEligibility.supportsImageExtension(url) ? .image : .quickLook
+        if ImagePreviewEligibility.supportsImageExtension(url) { return .image }
+        if TrackerModuleEligibility.supports(url) { return .tracker }
+        return .quickLook
     }
 
     static func eligibleItems(in items: [FileItem]) -> [FileItem] {
@@ -23,6 +26,14 @@ enum PreviewResourcePolicy {
         let destination = index + (direction == .next ? 1 : -1)
         guard resources.indices.contains(destination) else { return nil }
         return resources[destination]
+    }
+}
+
+enum TrackerModuleEligibility {
+    private static let extensions: Set<String> = ["mod", "xm", "s3m", "it"]
+
+    static func supports(_ url: URL) -> Bool {
+        extensions.contains(url.pathExtension.lowercased())
     }
 }
 
