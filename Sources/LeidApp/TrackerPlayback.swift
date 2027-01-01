@@ -90,16 +90,35 @@ final class AVAudioTrackerOutput: TrackerAudioOutput, @unchecked Sendable {
     }
 
     func schedule(pcm: Data, frameCount: Int, completion: @escaping @Sendable () -> Void) -> Bool {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format,
-                                            frameCapacity: AVAudioFrameCount(frameCount)),
-              let destination = buffer.mutableAudioBufferList[0].mData,
-              Int(buffer.mutableAudioBufferList[0].mDataByteSize) >= pcm.count else {
+        guard frameCount > 0,
+              frameCount <= TrackerPlaybackLimits.pcmFramesPerBuffer else {
             return false
         }
-        pcm.withUnsafeBytes { source in
-            guard let baseAddress = source.baseAddress else { return }
-            memcpy(destination, baseAddress, min(source.count, pcm.count))
+        let expectedPCMBytes = frameCount * 2 * MemoryLayout<Int16>.size
+        guard pcm.count == expectedPCMBytes else { return false }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format,
+                                            frameCapacity: AVAudioFrameCount(frameCount)),
+              buffer.frameCapacity >= AVAudioFrameCount(frameCount),
+              buffer.format.commonFormat == .pcmFormatInt16,
+              buffer.format.isInterleaved,
+              buffer.format.channelCount == 2 else {
+            return false
         }
+
+        let audioBuffers = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        guard audioBuffers.count == 1,
+              audioBuffers[0].mNumberChannels == 2,
+              let destination = audioBuffers[0].mData,
+              Int(audioBuffers[0].mDataByteSize) >= expectedPCMBytes else {
+            return false
+        }
+
+        let didCopy = pcm.withUnsafeBytes { source -> Bool in
+            guard let baseAddress = source.baseAddress else { return false }
+            memcpy(destination, baseAddress, expectedPCMBytes)
+            return true
+        }
+        guard didCopy else { return false }
         buffer.frameLength = AVAudioFrameCount(frameCount)
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in
             completion()
@@ -205,7 +224,7 @@ actor TrackerModulePlaybackSession {
             try output.start()
             output.play()
             state = .playing
-            logger.info("tracker_playback_resumed id=\(requestID?.uuidString ?? "none", privacy: .public) position_ms=\(positionMilliseconds)")
+            logger.info("tracker_playback_resumed id=\(self.requestID?.uuidString ?? "none", privacy: .public) position_ms=\(self.positionMilliseconds)")
         case .ready:
             if !nativePlayerStarted { try startNativePlayer(at: positionMilliseconds) }
             try beginAudioOutput()
@@ -221,7 +240,7 @@ actor TrackerModulePlaybackSession {
               state == .playing else { return }
         output.pause()
         state = .paused
-        logger.info("tracker_playback_paused id=\(requestID?.uuidString ?? "none", privacy: .public) position_ms=\(positionMilliseconds)")
+        logger.info("tracker_playback_paused id=\(self.requestID?.uuidString ?? "none", privacy: .public) position_ms=\(self.positionMilliseconds)")
     }
 
     func stop(for expectedRequestID: UUID? = nil) {
@@ -235,7 +254,7 @@ actor TrackerModulePlaybackSession {
         playbackStartedAt = nil
         hasReportedAudibleStart = false
         state = .stopped
-        logger.info("tracker_playback_stopped id=\(requestID?.uuidString ?? "none", privacy: .public)")
+        logger.info("tracker_playback_stopped id=\(self.requestID?.uuidString ?? "none", privacy: .public)")
     }
 
     func endRequest() {
@@ -265,15 +284,15 @@ actor TrackerModulePlaybackSession {
         let target = min(max(0, requestedMilliseconds), upperBound)
         let result = leid_xmp_seek(context, Int32(clamping: target))
         guard result >= 0 else {
-            logger.error("tracker_seek_failed id=\(requestID?.uuidString ?? "none", privacy: .public) code=\(result)")
+            logger.error("tracker_seek_failed id=\(self.requestID?.uuidString ?? "none", privacy: .public) code=\(result)")
             state = .unavailable
             unavailableMessage = "The module could not seek to that position."
             stopOutputAndEndPlayer()
             scheduledBufferCount = 0
             throw TrackerPlaybackError.unavailable("The module could not seek to that position.")
         }
-        positionMilliseconds = min(max(0, leid_xmp_position(context)), upperBound)
-        logger.info("tracker_seek id=\(requestID?.uuidString ?? "none", privacy: .public) requested_ms=\(target) position_ms=\(positionMilliseconds) intent=\(intent.rawValue, privacy: .public)")
+        positionMilliseconds = min(max(0, Int(leid_xmp_position(context))), upperBound)
+        logger.info("tracker_seek id=\(self.requestID?.uuidString ?? "none", privacy: .public) requested_ms=\(target) position_ms=\(self.positionMilliseconds) intent=\(intent.rawValue, privacy: .public)")
 
         switch intent {
         case .playing:
@@ -321,14 +340,14 @@ actor TrackerModulePlaybackSession {
         guard result == 0 else {
             state = .unavailable
             unavailableMessage = Self.message(forLibXMPError: result)
-            logger.error("tracker_playback_start_failed id=\(requestID?.uuidString ?? "none", privacy: .public) code=\(result)")
+            logger.error("tracker_playback_start_failed id=\(self.requestID?.uuidString ?? "none", privacy: .public) code=\(result)")
             throw TrackerPlaybackError.unavailable(unavailableMessage!)
         }
         nativePlayerStarted = true
         if milliseconds > 0 {
             let seekResult = leid_xmp_seek(context, Int32(clamping: milliseconds))
             guard seekResult >= 0 else { throw TrackerPlaybackError.unavailable("The module could not resume from that position.") }
-            positionMilliseconds = min(max(0, leid_xmp_position(context)), metadata?.durationMilliseconds ?? Int.max)
+            positionMilliseconds = min(max(0, Int(leid_xmp_position(context))), metadata?.durationMilliseconds ?? Int.max)
         }
     }
 
@@ -346,7 +365,7 @@ actor TrackerModulePlaybackSession {
                 throw TrackerPlaybackError.unavailable(unavailableMessage ?? "Audio output could not be started.")
             }
             output.play()
-            logger.info("tracker_playback_started id=\(requestID.uuidString, privacy: .public) position_ms=\(positionMilliseconds) queued_buffers=\(scheduledBufferCount)")
+            logger.info("tracker_playback_started id=\(requestID.uuidString, privacy: .public) position_ms=\(self.positionMilliseconds) queued_buffers=\(self.scheduledBufferCount)")
         } catch {
             state = .unavailable
             unavailableMessage = "Audio output could not be started."
@@ -368,7 +387,7 @@ actor TrackerModulePlaybackSession {
             if result != 0 && result != -1 {
                 state = .unavailable
                 unavailableMessage = Self.message(forLibXMPError: result)
-                logger.error("tracker_pcm_render_failed id=\(requestID?.uuidString ?? "none", privacy: .public) code=\(result)")
+                logger.error("tracker_pcm_render_failed id=\(self.requestID?.uuidString ?? "none", privacy: .public) code=\(result)")
                 stopOutputAndEndPlayer()
                 return
             }
@@ -406,7 +425,7 @@ actor TrackerModulePlaybackSession {
         positionMilliseconds += frameCount * 1_000 / TrackerPlaybackLimits.sampleRate
         if !hasReportedAudibleStart, let playbackStartedAt {
             hasReportedAudibleStart = true
-            logger.info("tracker_first_audio_buffer_consumed id=\(requestID?.uuidString ?? "none", privacy: .public) elapsed_ms=\(Self.elapsedMilliseconds(since: playbackStartedAt), privacy: .public)")
+            logger.info("tracker_first_audio_buffer_consumed id=\(self.requestID?.uuidString ?? "none", privacy: .public) elapsed_ms=\(Self.elapsedMilliseconds(since: playbackStartedAt), privacy: .public)")
         }
         if hasReachedEnd && scheduledBufferCount == 0 {
             finishPlayback()
@@ -423,7 +442,7 @@ actor TrackerModulePlaybackSession {
         if let duration = metadata?.durationMilliseconds { positionMilliseconds = duration }
         playbackStartedAt = nil
         state = .completed
-        logger.info("tracker_playback_completed id=\(requestID?.uuidString ?? "none", privacy: .public) position_ms=\(positionMilliseconds)")
+        logger.info("tracker_playback_completed id=\(self.requestID?.uuidString ?? "none", privacy: .public) position_ms=\(self.positionMilliseconds)")
     }
 
     private func stopOutputAndEndPlayer() {
@@ -438,7 +457,7 @@ actor TrackerModulePlaybackSession {
         stopOutputAndEndPlayer()
         if let context {
             leid_xmp_destroy(context)
-            logger.info("tracker_native_context_released id=\(requestID?.uuidString ?? "none", privacy: .public)")
+            logger.info("tracker_native_context_released id=\(self.requestID?.uuidString ?? "none", privacy: .public)")
         }
         context = nil
         nativePlayerStarted = false
