@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 
 @Test func imageDiagnosticGeometryFormattingHandlesInvalidDimensions() {
     #expect(ImageDiagnosticFormatting.dimensions(NSSize(width: 800, height: 600)) == "800x600")
-    #expect(ImageDiagnosticFormatting.dimensions(NSSize(width: .nan, height: .infinity)) == "unavailablexunavailable")
+    #expect(ImageDiagnosticFormatting.dimensions(NSSize(width: CGFloat.nan, height: CGFloat.infinity)) == "unavailablexunavailable")
     #expect(ImageDiagnosticFormatting.dimensions(NSSize(width: CGFloat.greatestFiniteMagnitude,
                                                         height: CGFloat(Int.max))) == "unavailablexunavailable")
 }
