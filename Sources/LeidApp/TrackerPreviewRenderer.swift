@@ -245,10 +245,15 @@ final class TrackerPreviewRenderer: NSViewController {
 
     @objc private func seekFromSlider(_ sender: NSSlider) {
         guard let requestID = currentRequestID else { return }
+        // Capture the thumb value before the asynchronous actor hop. A ticker
+        // refresh during that hop must not replace the user's chosen target.
+        let targetMilliseconds = Int(sender.doubleValue)
+        tickerTask?.cancel()
+        tickerTask = nil
         Task {
             let priorState = await playback.snapshot().state
             guard currentRequestID == requestID else { return }
-            do { try await playback.seek(to: Int(sender.doubleValue), for: requestID) }
+            do { try await playback.seek(to: targetMilliseconds, for: requestID) }
             catch {
                 guard currentRequestID == requestID else { return }
                 statusLabel.stringValue = error.localizedDescription

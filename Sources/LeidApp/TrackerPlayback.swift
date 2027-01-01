@@ -301,7 +301,10 @@ actor TrackerModulePlaybackSession {
             scheduledBufferCount = 0
             throw TrackerPlaybackError.unavailable("The module could not seek to that position.")
         }
-        positionMilliseconds = min(max(0, Int(leid_xmp_position(context))), upperBound)
+        // libxmp's frame-info time can remain on the pre-seek frame until the
+        // next render. Keep the requested, clamped seek target authoritative
+        // for the UI immediately after the seek.
+        positionMilliseconds = target
         logger.info("tracker_seek id=\(self.requestID?.uuidString ?? "none", privacy: .public) requested_ms=\(target) position_ms=\(self.positionMilliseconds) intent=\(intent.rawValue, privacy: .public)")
 
         switch intent {
@@ -357,7 +360,7 @@ actor TrackerModulePlaybackSession {
         if milliseconds > 0 {
             let seekResult = leid_xmp_seek(context, Int32(clamping: milliseconds))
             guard seekResult >= 0 else { throw TrackerPlaybackError.unavailable("The module could not resume from that position.") }
-            positionMilliseconds = min(max(0, Int(leid_xmp_position(context))), metadata?.durationMilliseconds ?? Int.max)
+            positionMilliseconds = min(max(0, milliseconds), metadata?.durationMilliseconds ?? Int.max)
         }
     }
 

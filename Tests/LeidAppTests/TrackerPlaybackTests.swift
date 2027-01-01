@@ -120,6 +120,7 @@ private struct FailingTrackerAudioOutput: TrackerAudioOutput {
     try await session.seek(to: 1_000)
     let playingSeek = await session.snapshot()
     #expect(playingSeek.state == .playing)
+    #expect(playingSeek.positionMilliseconds == 1_000)
     await session.pause()
     let paused = await session.snapshot()
     #expect(paused.state == .paused)
