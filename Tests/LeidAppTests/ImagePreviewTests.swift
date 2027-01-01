@@ -1181,6 +1181,7 @@ import UniformTypeIdentifiers
     window.isReleasedWhenClosed = false
     defer { window.close() }
     let renderer = QuickLookPreviewRenderer()
+    defer { renderer.dispose() }
     window.contentViewController = renderer
     #expect(renderer.activate(url: document))
     var commonCommandCount = 0
@@ -1195,6 +1196,52 @@ import UniformTypeIdentifiers
                                     isARepeat: false, keyCode: 13)!
     window.sendEvent(commandW)
     #expect(commonCommandCount == 1)
+}
+
+@Test @MainActor func productionFullscreenQuickLookRoundTripKeepsFullscreenInspectionAndWindowedRestorationIndependent() async throws {
+    _ = NSApplication.shared
+    let image = try makeSyntheticPreviewImage(width: 120, height: 80)
+    let backend = ImageLoadingBackend(
+        geometry: { _ in PreviewImageGeometry(pixelSize: NSSize(width: 120, height: 80)) },
+        decode: { _, _ in image }
+    )
+    let coordinator = ImageLoadingCoordinator(backend: backend)
+    let session = ImagePreviewController(owner: BrowserViewController(), coordinator: coordinator)
+    defer { session.dismiss() }
+
+    let documentRoot = try makePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: documentRoot) }
+    let document = documentRoot.appendingPathComponent("fullscreen-transition.pdf")
+    try Data("Quick Look fullscreen transition".utf8).write(to: document)
+
+    session.present(url: URL(fileURLWithPath: "/tmp/fullscreen-transition.png"))
+    await coordinator.waitUntilIdle()
+    await waitForImageRepresentation(in: session)
+    await waitForInitialPresentation(of: session)
+    #expect(session.inspectionSnapshot.mode == .naturalFit)
+    let windowedNaturalFit = session.inspectionSnapshot
+
+    session.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification,
+                                                    object: session.previewWindow))
+    session.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification,
+                                                   object: session.previewWindow))
+    try await Task.sleep(for: .milliseconds(5))
+    #expect(session.inspectionSnapshot.mode == .fit)
+
+    session.present(url: document, preservingInspection: true)
+    #expect(session.rendererKind == .quickLook)
+    session.present(url: URL(fileURLWithPath: "/tmp/fullscreen-transition-next.png"), preservingInspection: true)
+    await coordinator.waitUntilIdle()
+    await waitForImageRepresentation(in: session)
+    #expect(session.rendererKind == .image)
+    #expect(session.inspectionSnapshot.mode == .fit)
+
+    session.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification,
+                                                   object: session.previewWindow))
+    session.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification,
+                                                  object: session.previewWindow))
+    #expect(session.inspectionSnapshot.mode == .naturalFit)
+    #expect(session.inspectionSnapshot == windowedNaturalFit)
 }
 
 @Test @MainActor func productionImageSessionCentresItsProvisionalFrameBeforeMetadataAndPresentsAdaptively() async throws {

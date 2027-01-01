@@ -1613,10 +1613,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private func activateQuickLookRenderer(url: URL, requestID: UUID,
                                            isNewPreviewSession: Bool, preservingInspection: Bool) {
         if activeRenderer == .image {
-            let current = contentController.inspectionSnapshot
-            retainedImageInspection = fullscreenState.phase != .windowed && current.mode != .manual
-                ? (windowedInspection ?? current)
-                : current
+            retainedImageInspection = contentController.inspectionSnapshot
         }
         contentController.dismissPeek()
         needsFullscreenRendererFinalization = false
