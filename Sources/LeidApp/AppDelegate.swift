@@ -11,6 +11,7 @@ enum MainWindowConfiguration {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let applicationStart = ContinuousClock.now
     private var mainWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -42,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentMinSize = MainWindowConfiguration.minimumSize
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentViewController = BrowserViewController()
+        window.contentViewController = BrowserViewController(applicationStart: applicationStart)
         window.center()
         mainWindow = window
         window.makeKeyAndOrderFront(nil)

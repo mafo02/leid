@@ -1476,6 +1476,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
     private var currentURL: URL?
     private var initialSizing = PreviewInitialSizingState()
     private var presentationBudgetTask: Task<Void, Never>?
+    private var requestStartedAt: ContinuousClock.Instant?
     private var isApplyingInitialFrame = false
     private var windowedInspection: WindowedInspectionSnapshot?
     private var fullscreenInspection: WindowedInspectionSnapshot?
@@ -1559,6 +1560,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         let effectivePreservation = preservingInspection ||
             (!isNewPreviewSession && contentController.inspectionSnapshot.mode == .manual)
         let requestID = state.begin()
+        requestStartedAt = .now
         currentURL = url
         if isNewPreviewSession {
             initialSizing.begin(requestID: requestID)
@@ -1640,6 +1642,7 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         sizeAndCenterWindowForQuickLookSession()
         guard initialSizing.complete(requestID: requestID) else { return }
         window.makeKeyAndOrderFront(nil)
+        logger.info("preview_window_presented id=\(requestID.uuidString, privacy: .public) renderer=quicklook elapsed_ms=\(self.elapsedMillisecondsSinceRequestStart(), privacy: .public)")
     }
 
     func detachFromBrowser() {
@@ -1769,6 +1772,14 @@ final class ImagePreviewController: NSObject, NSWindowDelegate {
         presentationBudgetTask?.cancel()
         presentationBudgetTask = nil
         window.makeKeyAndOrderFront(nil)
+        logger.info("preview_window_presented id=\(requestID.uuidString, privacy: .public) renderer=image metadata_available=\(geometry != nil) elapsed_ms=\(self.elapsedMillisecondsSinceRequestStart(), privacy: .public)")
+    }
+
+    private func elapsedMillisecondsSinceRequestStart() -> Int {
+        guard let requestStartedAt else { return 0 }
+        let duration = requestStartedAt.duration(to: .now)
+        let components = duration.components
+        return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
     }
 
     private func targetScreen() -> NSScreen? {

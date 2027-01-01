@@ -15,6 +15,7 @@ final class ImagePreviewRenderer {
     private var activeRequestID: UUID?
     private var activeSubmissionSequence: UInt64?
     private var currentURL: URL?
+    private var requestStartedAt: ContinuousClock.Instant?
     private var isRAWDevelopmentPending = false
     private var isRAWDevelopmentUnavailable = false
 
@@ -39,6 +40,7 @@ final class ImagePreviewRenderer {
         cancelActiveRequest()
         currentURL = url
         activeRequestID = requestID
+        requestStartedAt = .now
         let sequence = Self.makeSubmissionSequence()
         activeSubmissionSequence = sequence
         isRAWDevelopmentPending = false
@@ -86,7 +88,7 @@ final class ImagePreviewRenderer {
             contentController.show(representation: representation, status: status,
                                    preservingInspection: true)
             onReady?(requestID)
-            logger.debug("representation_applied id=\(requestID.uuidString, privacy: .public) quality=\(representation.quality.rawValue, privacy: .public)")
+            logger.info("representation_applied id=\(requestID.uuidString, privacy: .public) type=\(representation.type.rawValue, privacy: .public) quality=\(representation.quality.rawValue, privacy: .public) width=\(representation.image.cgImage.width) height=\(representation.image.cgImage.height) allocation_bytes=\(representation.image.estimatedDecodedBytes ?? 0, privacy: .public) elapsed_ms=\(self.elapsedMillisecondsSinceRequestStart(), privacy: .public)")
         case .developmentState(let status):
             if case .developmentUnavailable = status {
                 isRAWDevelopmentPending = false
@@ -106,6 +108,13 @@ final class ImagePreviewRenderer {
             logger.error("initial_representation_failed id=\(requestID.uuidString, privacy: .public)")
             onFailure?(requestID, message)
         }
+    }
+
+    private func elapsedMillisecondsSinceRequestStart() -> Int {
+        guard let requestStartedAt else { return 0 }
+        let duration = requestStartedAt.duration(to: .now)
+        let components = duration.components
+        return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
     }
 
     private func requestRAWDevelopmentIfNeeded(magnification: CGFloat) {

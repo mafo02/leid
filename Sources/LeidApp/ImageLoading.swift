@@ -332,7 +332,7 @@ actor ImageLoadingCoordinator {
             let metadataTask = Task.detached(priority: .userInitiated) { try backend.geometry(request.url) }
             let geometry = try await metadataTask.value
             guard isCurrent(request) else { return }
-            logger.debug("metadata_ready id=\(request.id.uuidString, privacy: .public)")
+            logger.info("metadata_ready id=\(request.id.uuidString, privacy: .public) width=\(Int(geometry.pixelSize.width)) height=\(Int(geometry.pixelSize.height)) elapsed_ms=\(self.elapsedMilliseconds(since: metadataStart), privacy: .public)")
             if let raw = geometry.rawMetadata {
                 logger.info("raw_metadata_ready id=\(request.id.uuidString, privacy: .public) format=\(raw.format.rawValue, privacy: .public) developed_dimensions=\(raw.developedPixelSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unknown", privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: metadataStart), privacy: .public)")
             }
@@ -461,6 +461,7 @@ actor ImageLoadingCoordinator {
 
     private func decode(_ request: Request, operation: @escaping @Sendable () throws -> DecodedPreviewImage) async throws -> DecodedPreviewImage {
         guard isCurrent(request) else { throw CancellationError() }
+        let decodeStart = ContinuousClock.now
         activeDecodeCount += 1
         peakDecodeCount = max(peakDecodeCount, activeDecodeCount)
         logger.debug("decode_concurrency active=\(self.activeDecodeCount, privacy: .public) peak=\(self.peakDecodeCount, privacy: .public)")
@@ -473,7 +474,7 @@ actor ImageLoadingCoordinator {
         let result = try await task.value
         try Task.checkCancellation()
         guard isCurrent(request) else { throw CancellationError() }
-        logger.debug("decode_ready id=\(request.id.uuidString, privacy: .public)")
+        logger.info("decode_ready id=\(request.id.uuidString, privacy: .public) width=\(result.cgImage.width) height=\(result.cgImage.height) allocation_bytes=\(result.estimatedDecodedBytes ?? 0, privacy: .public) elapsed_ms=\(self.elapsedMilliseconds(since: decodeStart), privacy: .public)")
         return result
     }
 

@@ -1,8 +1,11 @@
 import AppKit
+import OSLog
 
 @MainActor
 final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
                                   NSControlTextEditingDelegate, NSTextFieldDelegate {
+    private let logger = Logger(subsystem: "com.mafo02.leid", category: "Browser")
+    private let applicationStart: ContinuousClock.Instant
     private let homeDirectory = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
     private var browserState: BrowserState
     private var history: NavigationHistory { browserState.history }
@@ -18,6 +21,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private var isRestoringSelection = false
     private var imagePreviewController: ImagePreviewController?
     private var ownerWindowCloseObserver: NSObjectProtocol?
+    private var hasReportedStartupReady = false
 
     private let backButton = NSButton(image: NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")!, target: nil, action: nil)
     private let forwardButton = NSButton(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Forward")!, target: nil, action: nil)
@@ -32,7 +36,8 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private let tableView = BrowserTableView()
     private var scrollView: NSScrollView!
 
-    init() {
+    init(applicationStart: ContinuousClock.Instant = ContinuousClock.now) {
+        self.applicationStart = applicationStart
         browserState = BrowserState(current: homeDirectory)
         let preference = sortPreferenceStore.load()
         sortState = BrowserSortState(column: preference.column, ascending: preference.ascending)
@@ -189,11 +194,13 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard let descriptor = tableView.sortDescriptors.first else { return }
+        let sortStart = ContinuousClock.now
         let oldPreference = sortState.preference
         sortState.update(columnKey: descriptor.key, ascending: descriptor.ascending)
         if oldPreference != sortState.preference { sortPreferenceStore.save(sortState.preference) }
         updateSortedItems()
         reloadAndRestoreSelection()
+        logger.info("browser_sort_presented column=\(descriptor.key ?? "unknown", privacy: .public) ascending=\(descriptor.ascending) item_count=\(self.items.count) elapsed_ms=\(self.elapsedMilliseconds(since: sortStart), privacy: .public)")
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -362,6 +369,7 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
     private func loadDirectory(_ destination: URL, direction: NavigationHistory.Direction?, selectsFirstItem: Bool,
                                showsHiddenItems requestedVisibility: Bool? = nil) {
         navigationTask?.cancel()
+        let requestStartedAt = ContinuousClock.now
         let request = browserState.beginRequest(to: destination, direction: direction,
                                                 showsHiddenItems: requestedVisibility,
                                                 selectsFirstItem: selectsFirstItem)
@@ -381,6 +389,9 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
                 enumeration.cancel()
             }
             guard let self else { return }
+            if case .success(let snapshot) = result {
+                self.logger.info("directory_enumerated id=\(request.id.uuidString, privacy: .public) item_count=\(snapshot.items.count) elapsed_ms=\(self.elapsedMilliseconds(since: requestStartedAt), privacy: .public)")
+            }
             switch result {
             case .success(let snapshot):
                 let previousDirectory = self.history.current
@@ -388,7 +399,9 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
                 if !sameFileLocation(previousDirectory, self.history.current) {
                     self.imagePreviewController?.detachFromBrowser()
                 }
+                let sortStart = ContinuousClock.now
                 self.updateSortedItems()
+                self.logger.info("directory_sorted id=\(request.id.uuidString, privacy: .public) item_count=\(self.items.count) elapsed_ms=\(self.elapsedMilliseconds(since: sortStart), privacy: .public)")
                 if request.selectsFirstItem,
                    let first = self.items.first?.url {
                     self.browserState.updateSelection([first])
@@ -417,7 +430,21 @@ final class BrowserViewController: NSViewController, NSTableViewDataSource, NSTa
                 }
             }
             self.updatePresentation()
+            if case .success = result {
+                let operation = direction.map { _ in "navigation" } ?? "refresh"
+                self.logger.info("directory_presented id=\(request.id.uuidString, privacy: .public) operation=\(operation, privacy: .public) item_count=\(self.items.count) elapsed_ms=\(self.elapsedMilliseconds(since: requestStartedAt), privacy: .public)")
+                if !self.hasReportedStartupReady {
+                    self.hasReportedStartupReady = true
+                    self.logger.info("startup_to_directory_presented elapsed_ms=\(self.elapsedMilliseconds(since: self.applicationStart), privacy: .public) item_count=\(self.items.count)")
+                }
+            }
         }
+    }
+
+    private func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Int {
+        let duration = start.duration(to: .now)
+        let components = duration.components
+        return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
     }
 
     private func reloadAndRestoreSelection() {

@@ -85,7 +85,7 @@ final class QuickLookPreviewRenderer: NSViewController {
         deactivate()
         currentURL = url
         previewView.previewItem = url as NSURL
-        logger.debug("renderer_activated renderer=quicklook")
+        logger.info("quicklook_item_assigned renderer=quicklook")
         return true
     }
 

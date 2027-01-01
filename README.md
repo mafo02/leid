@@ -73,3 +73,7 @@ When the browser commits a different directory, an open preview detaches: its cu
 Leið remains read-only. It does not provide file operations, recursive search, filtering or tabs. Sort preferences persist application-wide; hidden-file visibility and navigation history last only for the current application session.
 
 See the [product vision](docs/vision.md), [M0 specification](docs/milestones/M0.md), and [M1 specification](docs/milestones/M1.md).
+
+## Performance and inspection baseline
+
+The M2.6 measurement definitions, available observations, owner-operated procedures and pixel-accuracy distinctions are documented in the [performance baseline](docs/performance/BASELINE.md) and [M2.6 verification report](docs/milestones/M2.6-VERIFICATION.md). Generate deterministic directory and lossless image references in a new temporary directory with `python3 scripts/generate-reference-fixtures.py /private/tmp/leid-reference-fixtures`; add `--include-large-images` for 6000×4000 and 10000×8000 images. The generator refuses to overwrite an existing destination. No real RAW fixture or physical display-pixel result is included in the baseline.
