@@ -135,10 +135,18 @@ int leid_xmp_render(LeidXMPContext *context, void *pcm, int byte_count)
 
 int leid_xmp_seek(LeidXMPContext *context, int milliseconds)
 {
+    int result;
+
     if (context == NULL || !context->player_started || milliseconds < 0) {
         return -XMP_ERROR_STATE;
     }
-    return xmp_seek_time(context->player, milliseconds);
+    result = xmp_seek_time(context->player, milliseconds);
+    if (result == 0) {
+        /* xmp_play_buffer retains a partially consumed PCM block internally.
+         * Discard it so the next render starts at the newly selected position. */
+        xmp_play_buffer(context->player, NULL, 0, 0);
+    }
+    return result;
 }
 
 int leid_xmp_position(const LeidXMPContext *context)

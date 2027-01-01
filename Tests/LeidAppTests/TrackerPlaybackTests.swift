@@ -17,6 +17,12 @@ private final class ControlledTrackerAudioOutput: TrackerAudioOutput, @unchecked
         return (buffers.count, _startCount, _stopCount, _disposeCount, _playCount, _pauseCount)
     }
 
+    var firstScheduledPCM: Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return buffers.first?.0
+    }
+
     func completeNextBuffer() -> Bool {
         lock.lock()
         guard !buffers.isEmpty else { lock.unlock(); return false }
@@ -151,6 +157,30 @@ private struct FailingTrackerAudioOutput: TrackerAudioOutput {
     let frameCount = TrackerPlaybackLimits.pcmFramesPerBuffer
     let pcm = Data(count: frameCount * 2 * MemoryLayout<Int16>.size)
     #expect(output.schedule(pcm: pcm, frameCount: frameCount, completion: {}))
+}
+
+@Test func seekingDiscardsLibXMPPCMBufferedBeforeTheNewPosition() async throws {
+    let activeOutput = ControlledTrackerAudioOutput()
+    let activeSession = TrackerModulePlaybackSession(output: activeOutput)
+    let activeRequest = UUID()
+    await activeSession.beginRequest(activeRequest)
+    try await activeSession.load(moduleData: makeSyntheticMOD(), resourceName: "seek.mod", requestID: activeRequest)
+    try await activeSession.play()
+    try await activeSession.seek(to: 1_000, for: activeRequest)
+    let actualPCM = activeOutput.firstScheduledPCM
+
+    let referenceOutput = ControlledTrackerAudioOutput()
+    let referenceSession = TrackerModulePlaybackSession(output: referenceOutput)
+    let referenceRequest = UUID()
+    await referenceSession.beginRequest(referenceRequest)
+    try await referenceSession.load(moduleData: makeSyntheticMOD(), resourceName: "seek.mod", requestID: referenceRequest)
+    try await referenceSession.seek(to: 1_000, for: referenceRequest)
+    try await referenceSession.play()
+    let expectedPCM = referenceOutput.firstScheduledPCM
+
+    #expect(actualPCM == expectedPCM)
+    await activeSession.dispose()
+    await referenceSession.dispose()
 }
 
 @Test func malformedAndOversizedTrackerInputsBecomeUnavailableAndReleaseResources() async {
