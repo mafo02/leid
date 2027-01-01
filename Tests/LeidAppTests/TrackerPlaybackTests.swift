@@ -40,6 +40,17 @@ private final class ControlledTrackerAudioOutput: TrackerAudioOutput, @unchecked
     }
 }
 
+private struct FailingTrackerAudioOutput: TrackerAudioOutput {
+    let message: String
+
+    func start() throws { throw TrackerPlaybackError.unavailable(message) }
+    func schedule(pcm: Data, frameCount: Int, completion: @escaping @Sendable () -> Void) -> Bool { false }
+    func play() {}
+    func pause() {}
+    func stop() {}
+    func dispose() {}
+}
+
 @Test func trackerEligibilityIsCaseInsensitiveAndLeavesArchivesToQuickLook() {
     #expect(TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/song.MOD")))
     #expect(TrackerModuleEligibility.supports(URL(fileURLWithPath: "/tmp/song.xM")))
@@ -115,6 +126,23 @@ private final class ControlledTrackerAudioOutput: TrackerAudioOutput, @unchecked
     #expect(stopped.positionMilliseconds == 0)
     await session.dispose()
     #expect(output.counts.disposes == 1)
+}
+
+@Test func audioOutputStartupFailurePreservesTheUnderlyingReason() async throws {
+    let session = TrackerModulePlaybackSession(output: FailingTrackerAudioOutput(message: "device unavailable"))
+    let requestID = UUID()
+    await session.beginRequest(requestID)
+    try await session.load(moduleData: makeSyntheticMOD(), resourceName: "synthetic.mod", requestID: requestID)
+
+    do {
+        try await session.play()
+        Issue.record("Playback unexpectedly started")
+    } catch {
+        let snapshot = await session.snapshot()
+        #expect(snapshot.state == .unavailable)
+        #expect(snapshot.unavailableMessage?.contains("device unavailable") == true)
+    }
+    await session.dispose()
 }
 
 @Test func malformedAndOversizedTrackerInputsBecomeUnavailableAndReleaseResources() async {

@@ -367,10 +367,18 @@ actor TrackerModulePlaybackSession {
             output.play()
             logger.info("tracker_playback_started id=\(requestID.uuidString, privacy: .public) position_ms=\(self.positionMilliseconds) queued_buffers=\(self.scheduledBufferCount)")
         } catch {
+            let failureMessage: String
+            if state == .unavailable, let unavailableMessage {
+                // Buffer scheduling records a more precise failure before this
+                // catch block is reached. Keep that diagnostic intact.
+                failureMessage = unavailableMessage
+            } else {
+                failureMessage = "Audio output could not be started: \(error.localizedDescription)"
+            }
             state = .unavailable
-            unavailableMessage = "Audio output could not be started."
+            unavailableMessage = failureMessage
             stopOutputAndEndPlayer()
-            logger.error("tracker_audio_output_failed id=\(requestID.uuidString, privacy: .public) stage=start")
+            logger.error("tracker_audio_output_failed id=\(requestID.uuidString, privacy: .public) stage=start reason=\(failureMessage, privacy: .public)")
             throw TrackerPlaybackError.unavailable(unavailableMessage!)
         }
     }
